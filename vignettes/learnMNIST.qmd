@@ -394,3 +394,54 @@ plot(k, ari, type = "b",
      xlab = "Number of Clusters", ylab = "Adjusted Rand Index")
 ```
 
+```{r}
+# mguo2568
+
+install.packages("uwot")
+library(uwot)
+
+labels <- factor(allm$train$labels)  # Treat digit labels as categories.
+digit_colors <- hcl.colors(nlevels(labels), "Dark 3")  # Choose a color per digit.
+
+# UMAP: Uniform Manifold Approximation and Projection
+# prepare inputs for the 2D visualization with 10 PCAs created
+u <- umap(
+  pca$x[, 1:10],   # Use the first 10 PCA components for each image
+  n_neighbors = 15, # Adjacent neighbors are the 15 images close by
+  min_dist = 0.1    # Make the distance between points rather small
+)
+
+# Save current graphics settings, then widen the right margin for the legend.
+old_par <- par(mar = c(5, 4, 4, 9), xpd = NA)
+
+# Add a little padding around the full range of UMAP coordinates.
+x_limits <- range(u[, 1]) + c(-0.5, 0.5)
+y_limits <- range(u[, 2]) + c(-0.5, 0.5)
+
+plot(
+  u[, 1], u[, 2],
+  xlim = x_limits,
+  ylim = y_limits,
+  col = digit_colors[as.integer(labels)],
+  pch = 16,
+  cex = 0.3,
+  xlab = "UMAP1",
+  ylab = "UMAP2"
+)
+
+# Place the full legend in the extra space to the right of the plot.
+legend(
+  x = par("usr")[2] + 0.03 * diff(par("usr")[1:2]),
+  y = par("usr")[4],
+  xjust = 0,
+  yjust = 1,
+  legend = levels(labels),
+  col = digit_colors,
+  pch = 16,
+  title = "Digit"
+)
+
+par(old_par)  # Restore the original graphics settings.
+
+# AI use: asked AI for suggestions on ways to improve and fixing the code, debugged in my R studio, and added some personal comments
+```
