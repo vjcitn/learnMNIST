@@ -10,7 +10,10 @@ methods in a collaborative vignette.
 
 Version 0.0.3 of this package includes a script `run_chm` that will
 unpack the images of a [kaggle project](https://www.kaggle.com/datasets/gpreda/chinese-mnist)
-and use torch within R to build a classifier.
+and use torch within R to build a classifier.  We will unpack the data and the script
+in class.
+
+At the end of the script ...
 ```
 > print(table(truth = labs[truth], pred = labs[preds]))
      pred
