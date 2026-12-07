@@ -6,6 +6,8 @@ collaborative package for MNIST data analysis
 Building from digitized numerals, we use PCA and K-means and other exploratory
 methods in a collaborative vignette.
 
+![](man/figures/digpca.png)
+
 ## "Chinese MNIST"
 
 Version 0.0.3 of this package includes a script `run_chm` that will

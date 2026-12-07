@@ -5,7 +5,7 @@ articles:
   learnMNIST: learnMNIST.html
   mnist-calibration-Xiping: mnist-calibration-Xiping.html
   mnist-error-analysis: mnist-error-analysis.html
-last_built: 2026-12-03T10:34Z
+last_built: 2026-12-07T17:33Z
 urls:
   reference: https://github.com/vjcitn/learnMNIST/reference
   article: https://github.com/vjcitn/learnMNIST/articles

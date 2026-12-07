@@ -22,7 +22,7 @@
 
     <a class="navbar-brand me-2" href="index.html">learnMNIST</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.0.2</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.0.3</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -57,6 +57,38 @@
 <div class="page-header"><h1 id="learnmnist">learnMNIST<a class="anchor" aria-label="anchor" href="#learnmnist"></a>
 </h1></div>
 <p>collaborative package for MNIST data analysis</p>
+<div class="section level2">
+<h2 id="basic-arabic-numeral-identification">Basic arabic numeral identification<a class="anchor" aria-label="anchor" href="#basic-arabic-numeral-identification"></a>
+</h2>
+<p>Building from digitized numerals, we use PCA and K-means and other exploratory methods in a collaborative vignette.</p>
+<p><img src="reference/figures/digpca.png"></p>
+</div>
+<div class="section level2">
+<h2 id="chinese-mnist">“Chinese MNIST”<a class="anchor" aria-label="anchor" href="#chinese-mnist"></a>
+</h2>
+<p>Version 0.0.3 of this package includes a script <code>run_chm</code> that will unpack the images of a <a href="https://www.kaggle.com/datasets/gpreda/chinese-mnist" class="external-link">kaggle project</a> and use torch within R to build a classifier. We will unpack the data and the script in class.</p>
+<p>At the end of the script …</p>
+<pre><code>&gt; print(table(truth = labs[truth], pred = labs[preds]))
+     pred
+truth  一  七  万  三  九  二  五  亿  八  六  十  千  四  百  零
+   一  37   0   0   1   0 107   0   0   0   0   0   5   0   0   0
+   七   0 126   0   0   0   0   0  11   0   0   0  13   0   0   0
+   万   0   0 115   0   0   0   0   1   0   0   0  30   0   4   0
+   三   0   0   0 147   0   0   0   0   0   1   0   2   0   0   0
+   九   0   3   0   0  33   0   0 102   1   0   0   9   2   0   0
+   二   0   0   0 146   0   4   0   0   0   0   0   0   0   0   0
+   五   0   0   0  27   0   0  99   1   0   0   0   5   0  13   5
+   亿   0   0   0   0   0   0   0 146   0   0   0   4   0   0   0
+   八   0   0   0   0   0   0   0   1 128  17   0   3   0   1   0
+   六   0   0   0   2   0   0   0   0   0 142   0   6   0   0   0
+   十   0   0   0   0   0   0   0   0   0   0  19 131   0   0   0
+   千   0   0   0   0   0   0   0   0   0   0   0 150   0   0   0
+   四   0   0   0   0   0   0   0   4   0   7   0   0 109  29   1
+   百   0   0   0   0   0   0   0   2   1   1   0   3   0 143   0
+   零   0   0   0   0   0   0   0   0   0   0   0   0   0   0 150
+&gt; str(labs)
+ chr [1:15] "零" "一" "二" "三" "四" "五" "六" "七" "八" "九" "十" "百" ...</code></pre>
+</div>
 </div>
   </main><aside class="col-md-3"><div class="links">
 <h2 data-toc-skip>Links</h2>
