@@ -7,6 +7,7 @@ Today is Dec 2.  We are learning a few things at once.
 - how the MNIST data are organized
 - how to use various multivariate computations to explore structure
 
+Test for pr 12.2
 ```{r chk1}
 library(caret)
 library(dslabs)
