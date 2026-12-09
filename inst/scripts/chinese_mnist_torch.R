@@ -88,7 +88,7 @@ opt <- optim_adam(net$parameters, lr = 1e-3)
 
 # ---- evaluation helper -----------------------------------------------------
 evaluate <- function(dl) {
-  net$eval()
+  net$eval()  # enter evaluation mode
   correct <- 0; total <- 0; loss_sum <- 0
   with_no_grad({
     coro::loop(for (b in dl) {
@@ -104,7 +104,7 @@ evaluate <- function(dl) {
 
 # ---- training loop ---------------------------------------------------------
 for (ep in seq_len(epochs)) {
-  net$train()
+  net$train()   # enter training mode
   coro::loop(for (b in train_dl) {
     xb <- b[[1]]$to(device = device); yb <- b[[2]]$to(device = device)
     opt$zero_grad()
@@ -121,7 +121,7 @@ cat(sprintf("\nTest accuracy (held-out writers): %.4f\n", t["acc"]))
 
 # ---- confusion matrix on the test set --------------------------------------
 net$eval()
-preds <- integer(0); truth <- integer(0)
+preds <- integer(0); truth <- integer(0) # this is bad form, improve
 with_no_grad({
   coro::loop(for (b in test_dl) {
     out <- net(b[[1]]$to(device = device))
