@@ -14,6 +14,7 @@ set.seed(1); torch_manual_seed(1)
 data_dir <- "versions/7"
 
 td = tempdir()
+stopifnot( dir.create(td <- file.path(td, uuid::UUIDgenerate())))
 thed = dir(system.file("CN_MNIST", package="learnMNIST"), full=TRUE)
 unzip(thed, exdir=td)
 data_dir =  file.path(dir(td, full=TRUE), "7")

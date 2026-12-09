@@ -1,6 +1,6 @@
 Package: learnMNIST
 Title: collaborative package for BST 260, 2026
-Version: 0.0.3
+Version: 0.0.4
 Authors@R:
     person(given = "Vince",
            family = "Carey",
@@ -8,7 +8,7 @@ Authors@R:
            email = "stvjc@channing.harvard.edu",
            comment = c(ORCID = "0000-0003-4046-0063"))
 Description: Package begun on 2 Dec 2026
-Depends: R (>= 4.1.0), jpeg
+Depends: R (>= 4.1.0), jpeg, uuid
 Suggests: knitr, BiocStyle, testthat, rmarkdown, caret, dslabs
 License: Artistic-2.0
 VignetteBuilder: quarto
