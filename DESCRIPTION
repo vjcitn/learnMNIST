@@ -1,6 +1,6 @@
 Package: learnMNIST
 Title: collaborative package for BST 260, 2026
-Version: 0.0.4
+Version: 0.0.5
 Authors@R:
     person(given = "Vince",
            family = "Carey",
