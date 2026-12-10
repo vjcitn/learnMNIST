@@ -10,10 +10,12 @@ unpack_imgs(target = tempdir())
 \item{target}{path to folder, defaults to tempdir()}
 }
 \value{
-path to folder with all images
+path to folder with all images; the metadata file
+chinese_mnist.csv is two levels above it
 }
 \description{
-unpack all 15000 images, returning path
+Each call unzips into a new, uniquely named subfolder of
+\code{target}, so existing content of \code{target} cannot affect the returned path.
 }
 \examples{
 thep = unpack_imgs()

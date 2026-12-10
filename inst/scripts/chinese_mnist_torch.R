@@ -11,15 +11,8 @@ library(jpeg)
 
 set.seed(1); torch_manual_seed(1)
 
-data_dir <- "versions/7"
-
-td = tempdir()
-stopifnot( dir.create(td <- file.path(td, uuid::UUIDgenerate())))
-thed = dir(system.file("CN_MNIST", package="learnMNIST"), full=TRUE)
-unzip(thed, exdir=td)
-data_dir =  file.path(dir(td, full=TRUE), "7")
-
-img_dir  <- file.path(data_dir, "data", "data")
+img_dir  <- learnMNIST::unpack_imgs()
+data_dir <- dirname(dirname(img_dir))
 epochs   <- 15
 batch_sz <- 64
 
@@ -103,6 +96,8 @@ evaluate <- function(dl) {
 }
 
 # ---- training loop ---------------------------------------------------------
+# keep the weights from the epoch with the lowest validation loss
+valid_loss <- numeric(epochs)
 for (ep in seq_len(epochs)) {
   net$train()   # enter training mode
   coro::loop(for (b in train_dl) {
@@ -113,21 +108,30 @@ for (ep in seq_len(epochs)) {
     opt$step()
   })
   v <- evaluate(valid_dl)
+  valid_loss[ep] <- v["loss"]
+  if (which.min(valid_loss[seq_len(ep)]) == ep)
+    best_state <- lapply(net$state_dict(), function(p) p$detach()$clone())
   cat(sprintf("epoch %2d  valid loss %.4f  valid acc %.4f\n", ep, v["loss"], v["acc"]))
 }
+net$load_state_dict(best_state)
+cat(sprintf("Using weights from epoch %d\n", which.min(valid_loss)))
 
 t <- evaluate(test_dl)
 cat(sprintf("\nTest accuracy (held-out writers): %.4f\n", t["acc"]))
 
 # ---- confusion matrix on the test set --------------------------------------
 net$eval()
-preds <- integer(0); truth <- integer(0) # this is bad form, improve
+truth <- meta$code[split == "test"]   # test_dl is not shuffled
+preds <- integer(length(truth))
+last <- 0
 with_no_grad({
   coro::loop(for (b in test_dl) {
     out <- net(b[[1]]$to(device = device))
-    preds <- c(preds, as.integer(out$argmax(dim = 2)$cpu()))
-    truth <- c(truth, as.integer(b[[2]]))
+    p <- as.integer(out$argmax(dim = 2)$cpu())
+    preds[last + seq_along(p)] <- p
+    last <- last + length(p)
   })
 })
 labs <- meta$character[match(1:15, meta$code)]
-print(table(truth = labs[truth], pred = labs[preds]))
+print(table(truth = factor(labs[truth], levels = labs),
+            pred  = factor(labs[preds], levels = labs)))

@@ -11,12 +11,9 @@ library(caret)
 
 set.seed(1); torch_manual_seed(1)
 
-td = tempdir()
-thed = dir(system.file("CN_MNIST", package="learnMNIST"), full=TRUE)
-unzip(thed, exdir=td)
-data_dir =  file.path(dir(td, full=TRUE), "7")
+img_dir  <- learnMNIST::unpack_imgs()
+data_dir <- dirname(dirname(img_dir))
 
-img_dir  <- file.path(data_dir, "data", "data")
 EPOCHS   <- 8
 BATCH    <- 128
 
