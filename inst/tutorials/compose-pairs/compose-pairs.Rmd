@@ -1,6 +1,6 @@
 ---
 title: "Composing two-character numerals"
-output: learnr::html_tutorial
+output: learnr::tutorial
 runtime: shiny_prerendered
 description: "Join single Chinese characters into numerals, and judge the result"
 ---
@@ -55,7 +55,16 @@ for (i in seq_len(nrow(pp))) {
   native[i] <- measure(cbind(ch$left, ch$right), 64)["offset"]
 }
 uneven <- order(abs(native), decreasing = TRUE)
-chosen <- uneven[!duplicated(pp$value[uneven])][1:4]
+most_uneven <- uneven[!duplicated(pp$value[uneven])][1:4]
+
+# two tiny "characters": 1 is ink, 0 is background
+a <- matrix(0, 7, 7)           # a small ten, written high
+a[1:3, 3] <- 1
+a[2, 2:4] <- 1
+b <- matrix(0, 7, 7)           # a small one, written low
+b[6, 3:5] <- 1
+# print a matrix of 0s and 1s as . and X, which is easier to read
+xo <- function(m) noquote(ifelse(m > 0, "X", "."))
 
 # the value of row i of pp, for plot titles
 label <- function(i) format(pp$value[i], big.mark = ",", scientific = FALSE)
@@ -75,13 +84,36 @@ head(pp[, c("suite_id", "code", "value", "character",
             "sample_left", "sample_right")])
 ```
 
+### Helpers made for you
+
+The tutorial defines a few objects before your code runs:
+
+| Name | What it is |
+|---|---|
+| `img` | folder holding the 15,000 character images |
+| `pp` | table of pairs, from `sample_pairs()` |
+| `chars_of(i)` | reads the left and right characters for row `i` of `pp` |
+| `show_img(x, main)` | draws a matrix, dark ink on white |
+| `label(i)` | the value of row `i`, formatted for a title |
+| `measure(x, split)` | gap and vertical offset of a joined image |
+| `most_uneven` | four rows of `pp`, explained below |
+| `a`, `b` | two tiny matrices of zeros and ones |
+| `xo(m)` | prints such a matrix with `.` for 0 and `X` for 1 |
+
+Typing a function's name without parentheses shows its code.
+
+```{r helpers, exercise=TRUE}
+chars_of
+show_img
+```
+
 ## Naive concatenation
 
 An image is a matrix, so the simplest idea is to bind the columns of two
 matrices. Run this, then change `i` to try other rows.
 
 ```{r naive, exercise=TRUE, fig.width=6, fig.height=3.3}
-i <- chosen[1]
+i <- most_uneven[1]
 ch <- chars_of(i)
 joined <- cbind(ch$left, ch$right)
 dim(joined)
@@ -90,12 +122,31 @@ show_img(joined, label(i))
 
 ## Evaluate selected outputs
 
-Here are four numerals made the same way. They are not typical: they were
-picked because their two characters were written at very different heights.
+Next we look at four numerals made the same way. They are not typical: they
+were picked because their two characters were written at very different
+heights. This is the code that picked them. It joins every pair, measures the
+vertical offset, sorts the rows from most to least uneven, and keeps the first
+four that are different numerals.
+
+```{r pick, exercise=TRUE, exercise.lines=12}
+n <- nrow(pp)
+offset <- numeric(n)
+for (i in seq_len(n)) {
+  ch <- chars_of(i)
+  offset[i] <- measure(cbind(ch$left, ch$right), split = 64)["offset"]
+}
+by_unevenness <- order(abs(offset), decreasing = TRUE)
+first_of_value <- !duplicated(pp$value[by_unevenness])
+most_uneven <- by_unevenness[first_of_value][1:4]
+data.frame(row = most_uneven, character = pp$character[most_uneven],
+           offset = offset[most_uneven])
+```
+
+Now draw them.
 
 ```{r selected, exercise=TRUE, fig.width=8, fig.height=4.5}
 par(mfrow = c(2, 2), mar = c(0.5, 0.5, 2, 0.5))
-for (i in chosen) {
+for (i in most_uneven) {
   ch <- chars_of(i)
   show_img(cbind(ch$left, ch$right), label(i))
 }
@@ -138,6 +189,180 @@ for (i in seq_len(n)) {
 summary(m)
 ```
 
+## How the centred version is built
+
+Naive concatenation is one line of code. The centred version needs several
+functions, each doing one small job.
+
+```{r diagram, fig.width=8, fig.height=6}
+par(mar = c(0, 0, 0, 0))
+plot.new()
+plot.window(xlim = c(0, 10), ylim = c(0, 10))
+node <- function(x, y, w, h, name, what, fill = "white") {
+  rect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, col = fill)
+  text(x, y + 0.17, name, font = 2, family = "mono")
+  text(x, y - 0.2, what, cex = 0.85)
+}
+down <- function(x0, y0, x1, y1) arrows(x0, y0, x1, y1, length = 0.08)
+node(5, 9.5, 7, 0.8, "compose_pairs(pp, img, align = \"center\")",
+     "loop over the rows of pp")
+node(2.7, 8, 3.8, 0.8, "read_char()  left", "JPEG file to 64 x 64 matrix")
+node(7.3, 8, 3.8, 0.8, "read_char()  right", "JPEG file to 64 x 64 matrix")
+down(4, 9.1, 2.7, 8.4)
+down(6, 9.1, 7.3, 8.4)
+rect(0.8, 1.7, 9.2, 7, col = "grey95", border = "grey50")
+text(5, 6.65, "join_chars(left, right, align = \"center\")", font = 2,
+     family = "mono")
+down(2.7, 7.6, 3.5, 7.05)
+down(7.3, 7.6, 6.5, 7.05)
+node(5, 5.85, 7.4, 0.8, "1. .center_shift()",
+     "which rows have ink? how far is their middle from the middle row?")
+node(5, 4.7, 7.4, 0.8, "2. .shift_rows()", "move the rows, adding the small random shift")
+node(5, 3.55, 7.4, 0.8, "3. trim_columns()", "drop the blank side columns")
+node(5, 2.4, 7.4, 0.8, "4. out[ , columns] <- character",
+     "paste both onto a canvas of zeros")
+down(5, 5.45, 5, 5.1)
+down(5, 4.3, 5, 3.95)
+down(5, 3.15, 5, 2.8)
+node(5, 0.7, 5, 0.8, "64 x 128 matrix", "one image of a numeral")
+down(5, 1.7, 5, 1.1)
+```
+
+Only a few kinds of code are involved:
+
+| Kind of code | Examples | Used to |
+|---|---|---|
+| reading files | `jpeg::readJPEG()` | turn an image into a matrix |
+| comparisons | `a > 0` | decide which pixels are ink |
+| summaries | `rowSums()`, `colSums()`, `which()`, `range()` | find where the ink is |
+| arithmetic | `round()`, `mean()`, `+` | work out where to put it |
+| indexing | `a[rows, ]`, `out[, cols] <- a` | cut, move and paste |
+| loops | `for (i in seq_len(n))` | repeat for every pair |
+
+## The same steps in zeros and ones
+
+Here are two 7 x 7 "characters", `a` and `b`. The matrices hold zeros and
+ones, and `xo()` prints them as `.` and `X` so the shapes are easier to see.
+Run each chunk and compare what you see with the discussion.
+
+```{r toy-look, exercise=TRUE}
+xo(a)
+xo(b)
+```
+
+**Student:** Why not just put them side by side?
+
+**Instructor:** Try it, and count the blank columns between the ink.
+
+```{r toy-naive, exercise=TRUE}
+xo(cbind(a, b))
+```
+
+**Student:** The blank edges of both squares end up in the middle. And one
+sits much higher than the other.
+
+**Instructor:** Take height first. Which rows of each matrix contain ink?
+`rowSums()` is positive exactly in those rows.
+
+```{r toy-rows, exercise=TRUE}
+rowSums(a)
+rows_a <- which(rowSums(a) > 0)
+rows_b <- which(rowSums(b) > 0)
+rows_a
+rows_b
+```
+
+**Student:** `a` uses rows 1 to 3 and `b` uses only row 6. The middle row of
+the square is row 4.
+
+**Instructor:** So how far must each one move?
+
+```{r toy-shift, exercise=TRUE}
+rows_a <- which(rowSums(a) > 0)
+rows_b <- which(rowSums(b) > 0)
+shift_a <- 4 - mean(range(rows_a))
+shift_b <- 4 - mean(range(rows_b))
+c(shift_a, shift_b)
+```
+
+```{r q-shift}
+question("A shift of -2 means that the ink moves",
+  answer("up two rows", correct = TRUE),
+  answer("down two rows"),
+  answer("left two columns"),
+  allow_retry = TRUE
+)
+```
+
+**Student:** How do I move rows? R has no "move" function for matrices.
+
+**Instructor:** Start with a matrix of zeros. Then copy the inked rows into
+their new positions. Adding the shift to the row numbers does the work.
+
+```{r toy-move, exercise=TRUE, exercise.lines=10}
+rows_a <- which(rowSums(a) > 0)
+rows_b <- which(rowSums(b) > 0)
+a2 <- matrix(0, 7, 7)
+b2 <- matrix(0, 7, 7)
+a2[rows_a + 2, ] <- a[rows_a, ]
+b2[rows_b - 2, ] <- b[rows_b, ]
+xo(cbind(a2, b2))
+```
+
+**Student:** Now they are level. The wide gap is still there.
+
+**Instructor:** Do with columns what we did with rows: find the ones with ink,
+and keep only the range from the first to the last.
+
+```{r toy-trim, exercise=TRUE}
+cols_a <- range(which(colSums(a) > 0))
+cols_b <- range(which(colSums(b) > 0))
+a_trim <- a[, cols_a[1]:cols_a[2]]
+b_trim <- b[, cols_b[1]:cols_b[2]]
+xo(a_trim)
+xo(b_trim)
+```
+
+**Student:** Why don't we drop the blank rows too?
+
+**Instructor:** We want both pieces to keep the same height, so that they
+still line up when joined.
+
+**Student:** And then `cbind()` again?
+
+**Instructor:** That would work, with a column of zeros between them. Pasting
+onto a canvas also lets us centre the pair in an image of fixed width.
+
+```{r toy-canvas, exercise=TRUE, exercise.lines=14}
+# the results of the earlier steps
+a_ready <- matrix(0, 7, 3)
+a_ready[3:5, 2] <- 1
+a_ready[4, ] <- 1
+b_ready <- matrix(0, 7, 3)
+b_ready[4, ] <- 1
+
+gap <- 1
+width <- 13
+used <- ncol(a_ready) + gap + ncol(b_ready)
+start <- (width - used) %/% 2
+canvas <- matrix(0, 7, width)
+canvas[, start + seq_len(ncol(a_ready))] <- a_ready
+canvas[, start + ncol(a_ready) + gap + seq_len(ncol(b_ready))] <- b_ready
+xo(canvas)
+```
+
+**Student:** Is that what `join_chars()` does?
+
+**Instructor:** Yes, with one difference. `trim_columns()` keeps a margin of
+one blank column on each side of the ink, so there are two more blank columns
+between the characters than `gap` alone. Compare.
+
+```{r toy-package, exercise=TRUE}
+xo(join_chars(a, b, gap = 1, width = 13, align = "center"))
+```
+
+Change `align` to `"none"` and run it again. Then try `gap = 3`.
+
 ## Rerun: trim the blank columns
 
 `join_chars()` removes the blank columns at the sides of each character and
@@ -146,7 +371,7 @@ rescale. Try several values of `gap`.
 
 ```{r trimmed, exercise=TRUE, fig.width=8, fig.height=4.5}
 par(mfrow = c(2, 2), mar = c(0.5, 0.5, 2, 0.5))
-for (i in chosen) {
+for (i in most_uneven) {
   ch <- chars_of(i)
   show_img(join_chars(ch$left, ch$right, gap = 4), label(i))
 }
@@ -181,7 +406,7 @@ joining, without changing its size. Run this with `"none"` and with
 ```{r aligned, exercise=TRUE, fig.width=8, fig.height=4.5}
 how <- "none"   # then try "center"
 par(mfrow = c(2, 2), mar = c(0.5, 0.5, 2, 0.5))
-for (i in chosen) {
+for (i in most_uneven) {
   ch <- chars_of(i)
   show_img(join_chars(ch$left, ch$right, align = how), label(i))
 }
