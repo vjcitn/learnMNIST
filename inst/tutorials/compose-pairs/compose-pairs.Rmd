@@ -1,0 +1,233 @@
+---
+title: "Composing two-character numerals"
+output: learnr::html_tutorial
+runtime: shiny_prerendered
+description: "Join single Chinese characters into numerals, and judge the result"
+---
+
+```{r setup, include=FALSE}
+library(learnr)
+library(learnMNIST)
+knitr::opts_chunk$set(echo = FALSE)
+
+# unpack the images once; later runs of this chunk reuse them
+cache <- file.path(tempdir(), "learnMNIST_cache")
+dir.create(cache, showWarnings = FALSE)
+found <- Sys.glob(file.path(cache, "*", "versions", "7", "data", "data"))
+img <- if (length(found)) found[1] else unpack_imgs(cache)
+
+# training writers only: we do not look at test handwriting while designing
+set.seed(260)
+pp <- sample_pairs("train", n_per_pair = 10)
+
+# the two characters of row i of pp
+chars_of <- function(i) {
+  p <- pp[i, ]
+  list(left = read_char(img, p$suite_id, p$sample_left, p$code_left),
+       right = read_char(img, p$suite_id, p$sample_right, p$code_right))
+}
+
+# draw one image matrix, dark ink on white
+show_img <- function(x, main = "") {
+  image(t(x[nrow(x):1, ]), col = gray.colors(64, 1, 0), zlim = c(0, 1),
+        axes = FALSE, main = main)
+  box(col = "grey60")
+}
+
+# layout of a joined image whose left character ends by column `split`:
+# blank columns between the characters, and how far the right one sits below
+measure <- function(x, split) {
+  box_of <- function(m) {
+    on <- m > min(0.25, max(m) / 2)
+    list(rows = range(which(rowSums(on) > 0)),
+         cols = range(which(colSums(on) > 0)))
+  }
+  a <- box_of(x[, 1:split])
+  b <- box_of(x[, (split + 1):ncol(x)])
+  c(gap = split + b$cols[1] - a$cols[2] - 1,
+    offset = mean(b$rows) - mean(a$rows))
+}
+
+# four numerals whose characters sit at very different heights as written
+native <- numeric(nrow(pp))
+for (i in seq_len(nrow(pp))) {
+  ch <- chars_of(i)
+  native[i] <- measure(cbind(ch$left, ch$right), 64)["offset"]
+}
+uneven <- order(abs(native), decreasing = TRUE)
+chosen <- uneven[!duplicated(pp$value[uneven])][1:4]
+
+# the value of row i of pp, for plot titles
+label <- function(i) format(pp$value[i], big.mark = ",", scientific = FALSE)
+```
+
+## The task
+
+We have single characters, 64 x 64 pixels each. We want images of numerals
+written with two characters, such as 十一 (11), 二十 (20), 三百 (300) and
+千亿 (100,000,000,000). There are `r nrow(numeral_pairs())` such numerals.
+
+The table `pp` says which drawings to join. It was made with
+`sample_pairs()`, and both characters of a row come from the same writer.
+
+```{r look, exercise=TRUE}
+head(pp[, c("suite_id", "code", "value", "character",
+            "sample_left", "sample_right")])
+```
+
+## Naive concatenation
+
+An image is a matrix, so the simplest idea is to bind the columns of two
+matrices. Run this, then change `i` to try other rows.
+
+```{r naive, exercise=TRUE, fig.width=6, fig.height=3.3}
+i <- chosen[1]
+ch <- chars_of(i)
+joined <- cbind(ch$left, ch$right)
+dim(joined)
+show_img(joined, label(i))
+```
+
+## Evaluate selected outputs
+
+Here are four numerals made the same way. They are not typical: they were
+picked because their two characters were written at very different heights.
+
+```{r selected, exercise=TRUE, fig.width=8, fig.height=4.5}
+par(mfrow = c(2, 2), mar = c(0.5, 0.5, 2, 0.5))
+for (i in chosen) {
+  ch <- chars_of(i)
+  show_img(cbind(ch$left, ch$right), label(i))
+}
+```
+
+```{r q-naive}
+question("What most clearly separates these from handwritten numerals?",
+  answer("The space between the characters is wider than the characters",
+         correct = TRUE),
+  answer("The strokes are too thin"),
+  answer("The characters come from different writers"),
+  answer("The image is wider than it is tall"),
+  allow_retry = TRUE
+)
+```
+
+### Put numbers on it
+
+`measure(x, split)` returns the blank columns between the characters (`gap`)
+and the vertical distance between their middles (`offset`). Complete the loop
+for all rows of `pp`, then summarise both.
+
+```{r measure-naive, exercise=TRUE, exercise.lines=12}
+n <- nrow(pp)
+m <- matrix(0, n, 2, dimnames = list(NULL, c("gap", "offset")))
+for (i in seq_len(n)) {
+  ch <- chars_of(i)
+  # fill row i of m
+}
+
+```
+
+```{r measure-naive-solution}
+n <- nrow(pp)
+m <- matrix(0, n, 2, dimnames = list(NULL, c("gap", "offset")))
+for (i in seq_len(n)) {
+  ch <- chars_of(i)
+  m[i, ] <- measure(cbind(ch$left, ch$right), split = 64)
+}
+summary(m)
+```
+
+## Rerun: trim the blank columns
+
+`join_chars()` removes the blank columns at the sides of each character and
+puts `gap` columns between them, on a canvas 128 columns wide. It does not
+rescale. Try several values of `gap`.
+
+```{r trimmed, exercise=TRUE, fig.width=8, fig.height=4.5}
+par(mfrow = c(2, 2), mar = c(0.5, 0.5, 2, 0.5))
+for (i in chosen) {
+  ch <- chars_of(i)
+  show_img(join_chars(ch$left, ch$right, gap = 4), label(i))
+}
+```
+
+```{r q-rescale}
+question("Why trim columns but not stretch each character to a fixed size?",
+  answer("Stretching would distort shape and relative size, most of all for 一",
+         correct = TRUE),
+  answer("R cannot resize matrices"),
+  answer("Convolution layers need 64 x 64 characters"),
+  allow_retry = TRUE
+)
+```
+
+```{r q-trimmed}
+question_text("Look at the four images again. What still looks wrong?",
+  answer_fn(function(value) {
+    correct("Compare your note with the next section.")
+  }),
+  rows = 3, allow_retry = TRUE
+)
+```
+
+## Rerun: align vertically
+
+Each writer placed characters at different heights within the square.
+`align = "center"` moves the ink of each character to the middle row before
+joining, without changing its size. Run this with `"none"` and with
+`"center"`.
+
+```{r aligned, exercise=TRUE, fig.width=8, fig.height=4.5}
+how <- "none"   # then try "center"
+par(mfrow = c(2, 2), mar = c(0.5, 0.5, 2, 0.5))
+for (i in chosen) {
+  ch <- chars_of(i)
+  show_img(join_chars(ch$left, ch$right, align = how), label(i))
+}
+```
+
+## Assess
+
+Four examples can mislead, so measure all of them. `compose_pairs()` builds
+every row of `pp`, using the gaps and small random vertical shifts stored in
+the table, and records the column that separates the two characters.
+
+Compare the summaries for `"none"` and `"center"`.
+
+```{r assess, exercise=TRUE, exercise.lines=14}
+how <- "none"
+ims <- compose_pairs(pp, img, align = how)
+split <- attr(ims, "split_col")
+n <- nrow(pp)
+m <- matrix(0, n, 2, dimnames = list(NULL, c("gap", "offset")))
+for (i in seq_len(n)) m[i, ] <- measure(ims[i, , ], split[i])
+summary(m)
+hist(m[, "offset"], breaks = seq(-40.5, 40.5), main = how,
+     xlab = "vertical offset (pixels)")
+```
+
+Then look for the worst remaining cases.
+
+```{r worst, exercise=TRUE, fig.width=8, fig.height=4.5, exercise.lines=12}
+how <- "center"
+ims <- compose_pairs(pp, img, align = how)
+split <- attr(ims, "split_col")
+offset <- numeric(nrow(pp))
+for (i in seq_len(nrow(pp))) offset[i] <- measure(ims[i, , ], split[i])["offset"]
+par(mfrow = c(2, 2), mar = c(0.5, 0.5, 2, 0.5))
+for (i in order(abs(offset), decreasing = TRUE)[1:4])
+  show_img(ims[i, , ], paste(label(i), " offset", offset[i]))
+```
+
+```{r q-assess}
+question_text(paste("Which setting would you use to train a classifier,",
+    "and what information about the writer does it throw away?"),
+  answer_fn(function(value) {
+    correct(paste("Centring removes where in the square the writer put each",
+        "character. It also hides that variation from the network, which",
+        "real handwritten numerals would still have."))
+  }),
+  rows = 4, allow_retry = TRUE
+)
+```
