@@ -1,0 +1,877 @@
+---
+title: "Inside a torch training step"
+output: learnr::tutorial
+runtime: shiny_prerendered
+description: "Follow eight characters through the CNN of run_chm(), and redo its arithmetic in plain R"
+---
+
+```{r setup, include=FALSE}
+library(learnr)
+knitr::opts_chunk$set(echo = FALSE)
+tutorial_options(exercise.diagnostics = FALSE)
+
+# saved by inst/scripts/chinese_mnist_torch_trace.R, which trains the
+# network of run_chm() and records what happens inside it
+tr <- readRDS(system.file("tutorials", "torch-steps", "torch_trace.rds",
+                          package = "learnMNIST"))
+before <- tr$snap$init     # the fixed batch, before any training
+after  <- tr$snap$final    # the same batch, weights of the best epoch
+batch  <- tr$batch
+imgs   <- tr$images        # 8 x 64 x 64, as read from the files: ink near 1
+labs   <- tr$labs
+mu  <- tr$settings$mu
+sdv <- tr$settings$sdv
+lr  <- tr$settings$lr
+
+# print a matrix with . for values <= 0 and X for values > 0
+xo <- function(m) noquote(ifelse(m > 0, "X", "."))
+
+# draw a character image, dark ink on white
+show_img <- function(x, main = "") {
+  image(t(x[nrow(x):1, ]), col = gray.colors(64, 1, 0), zlim = c(0, 1),
+        axes = FALSE, main = main)
+  box(col = "grey60")
+}
+
+# draw a matrix with signs: negative blue, positive red, zero white
+show_signed <- function(m, main = "") {
+  r <- max(abs(m))
+  image(t(m[nrow(m):1, , drop = FALSE]), col = hcl.colors(64, "Blue-Red 3"),
+        zlim = c(-r, r), axes = FALSE, main = main)
+  box(col = "grey60")
+}
+
+# a tiny 十: a vertical and a horizontal stroke
+toy <- matrix(0, 7, 7)
+toy[2:6, 4] <- 1
+toy[4, 2:6] <- 1
+# a filter that responds to vertical strokes
+vert <- matrix(rep(c(-1, 2, -1), each = 3), 3, 3)
+```
+
+## What this module does
+
+`run_chm()` trains a convolutional network on the single characters. Torch
+does the arithmetic out of sight. Here we look inside.
+
+A script, `inst/scripts/chinese_mnist_torch_trace.R`, trained the same
+network the same way and saved what happened in a list `tr`. It recorded:
+
+- one fixed batch of 8 training images followed through every layer, before
+  training and after, with the gradients of the loss for that batch
+- the state of the Adam optimizer at steps 1, 2 and 100
+- the loss and the size of every gradient and update, at every step
+
+You need no torch here. Each exercise redoes one piece of torch's arithmetic
+in plain R and compares the result with what torch computed.
+
+```{r batch, exercise=TRUE, fig.width=8, fig.height=2.4}
+batch
+par(mfrow = c(1, 8), mar = c(0.5, 0.5, 2, 0.5))
+for (k in 1:8) show_img(imgs[k, , ], batch$value[k])
+```
+
+### Helpers made for you
+
+| Name | What it is |
+|---|---|
+| `tr` | the whole trace, a list |
+| `before`, `after` | the fixed batch before training, and with the weights of the best epoch (`tr$snap$init`, `tr$snap$final`) |
+| `batch` | file, code, character and value of the 8 images |
+| `imgs` | the 8 images, 8 x 64 x 64, as stored: ink near 1 |
+| `labs` | the 15 characters, in the order of `code` |
+| `mu`, `sdv` | mean and standard deviation used to standardise inputs |
+| `lr` | the learning rate, `r lr` |
+| `show_img(x, main)` | draws a character image |
+| `show_signed(m, main)` | draws a matrix, negative blue and positive red |
+| `toy`, `vert` | a 7 x 7 character and a 3 x 3 filter |
+| `xo(m)` | prints a matrix with `X` for positive values and `.` otherwise |
+
+`before` and `after` have the same parts:
+
+```{r parts, exercise=TRUE}
+names(after)
+```
+
+## The network is a list of layers
+
+This is the network of `run_chm()`. It is shown, not run.
+
+```{r net-code, echo=TRUE, eval=FALSE}
+conv_block <- function(cin, cout) {
+  nn_sequential(
+    nn_conv2d(cin, cout, 3, padding = 1),
+    nn_batch_norm2d(cout),
+    nn_relu(),
+    nn_max_pool2d(2)
+  )
+}
+Net <- nn_module(
+  initialize = function(n_classes = 15) {
+    self$features <- nn_sequential(
+      conv_block(1, 32), conv_block(32, 64), conv_block(64, 128),
+      nn_adaptive_avg_pool2d(1)
+    )
+    self$classifier <- nn_sequential(
+      nn_flatten(), nn_dropout(0.3), nn_linear(128, n_classes)
+    )
+  },
+  forward = function(x) self$classifier(self$features(x))
+)
+```
+
+The diagram follows 零 through the network. Each square is a **map**: a grid
+of numbers, one for each position in the image. Each block produces many
+maps from the same image, one per **channel**. Only one map in eight is
+drawn. The front map of each stack is real: the trained network's response
+to 零, in the channel of that block that varies most.
+
+```{r layers-diagram, fig.width=9, fig.height=4.2}
+par(mar = c(0, 0, 0, 0))
+plot.new()
+plot.window(xlim = c(0, 12.8), ylim = c(0.5, 6), asp = 1)
+y <- 3.1
+d <- 0.07                                  # offset between maps in a stack
+side <- function(n) 2.4 * (n / 64)^0.6     # not to scale: 8 x 8 would vanish
+
+# a stack of n maps with its left edge at x0; the front one shows map m,
+# high values dark. Returns the right edge.
+stack <- function(x0, side, n, m) {
+  for (k in n:1) {
+    a <- x0 + (k - 1) * d
+    b <- y - side / 2 + (k - 1) * d
+    rect(a, b, a + side, b + side, col = "grey92", border = "grey45")
+  }
+  ras <- as.raster(1 - (m - min(m)) / (max(m) - min(m)))
+  rasterImage(ras, x0, y - side / 2, x0 + side, y + side / 2, interpolate = FALSE)
+  rect(x0, y - side / 2, x0 + side, y + side / 2, border = "grey20")
+  x0 + side + (n - 1) * d
+}
+# a column of n cells, height h, centred at x
+column <- function(x, n, h) {
+  yy <- seq(y - h / 2, y + h / 2, length.out = n + 1)
+  rect(x - 0.09, yy[-1], x + 0.09, yy[-(n + 1)], col = "grey92", border = "grey45")
+}
+note <- function(x, yy, s) text(x, yy, s, cex = 0.72)
+gap <- 0.75
+step <- function(x_end, what) {          # arrow from x_end, with a note above
+  arrows(x_end + 0.08, y, x_end + gap - 0.08, y, length = 0.07)
+  note(x_end + gap / 2, y + 1.85, what)
+  x_end + gap
+}
+below <- function(x, s) note(x, 1.2, s)
+# for each block, the map of image 1 (零) with the most contrast
+map_of <- function(k) {
+  a <- after$blocks[[k]][1, , , ]
+  a[which.max(apply(a, 1, function(m) var(as.vector(m)))), , ]
+}
+
+x <- 0.05
+e <- stack(x, side(64), 1, imgs[1, , ]);              below((x + e) / 2, "input\n1 channel\n64 x 64")
+x <- step(e, "32 filters,\neach\n1 x 3 x 3")
+e <- stack(x, side(32), 32 / 8, map_of(1)); below((x + e) / 2, "block 1\n32 channels\n32 x 32")
+x <- step(e, "64 filters,\neach\n32 x 3 x 3")
+e <- stack(x, side(16), 64 / 8, map_of(2)); below((x + e) / 2, "block 2\n64 channels\n16 x 16")
+x <- step(e, "128 filters,\neach\n64 x 3 x 3")
+e <- stack(x, side(8), 128 / 8, map_of(3)); below((x + e) / 2, "block 3\n128 channels\n8 x 8")
+x <- step(e, "mean of\neach\n8 x 8 map")
+column(x + 0.1, 32, 3);  below(x + 0.1, "average\n128 numbers")
+x_out <- x + 1.8
+column(x_out, 15, 1.5);  below(x_out, "output\n15 scores")
+for (a in seq(y - 1.4, y + 1.4, length.out = 8))
+  for (b in seq(y - 0.7, y + 0.7, length.out = 5))
+    segments(x + 0.19, a, x_out - 0.09, b, col = "grey70", lwd = 0.6)
+note((x + x_out) / 2, y + 1.85, "15 x 128\nweights")
+text(6.4, 5.75, "each block: convolution 3 x 3, batch norm, ReLU, max pool 2 x 2",
+     cex = 0.8, font = 3)
+```
+
+From left to right the maps get smaller, because max pool halves their rows
+and columns, and more numerous, because each block has more filters than the
+one before.
+
+A filter in block 2 has 32 x 3 x 3 weights. At each position it takes the
+3 x 3 patch from *all 32 maps* of block 1, multiplies each of the
+32 x 3 x 3 = 288 numbers by its own weight, and adds the products up to one
+number. Its 64 filters give the 64 maps of block 2. So each
+channel combines every channel of the block before, and later channels can
+respond to combinations of strokes rather than single strokes.
+
+`nn_sequential()` keeps a list of layers and applies them in order. The
+forward pass is a loop, and you can write it out yourself:
+
+```{r loop-code, echo=TRUE, eval=FALSE}
+h <- x
+for (m in net$features$children) h <- m(h)
+net$features[[1]][[1]]          # the first convolution, inside block 1
+net$features[[1]][[1]]$weight   # its weights, 32 x 1 x 3 x 3
+```
+
+The trace saved the output of each block for the 8 images. The first
+dimension is the image, the second the channel, then rows and columns.
+
+```{r shapes, exercise=TRUE}
+lapply(after$blocks, dim)
+dim(after$features)
+dim(after$logits)
+```
+
+```{r q-shapes}
+question("Each block halves the rows and columns. Which layer does that?",
+  answer("the convolution, because of `padding = 1`"),
+  answer("the max pool: it cuts each map into squares of 2 x 2 pixels that do not overlap, and replaces each square by its largest value",
+         correct = TRUE),
+  answer("batch norm"),
+  allow_retry = TRUE
+)
+```
+
+### Counting parameters
+
+The weights torch learns are listed by name. The numbers in the names count
+from 0: `features.0.0` is the first layer of the first block, which R
+reaches as `net$features[[1]][[1]]`.
+
+```{r params, exercise=TRUE}
+sapply(after$params, function(p) paste(dim(p), collapse = " x "))
+```
+
+A 3 x 3 convolution from 1 channel to 32 has 32 x 1 x 3 x 3 = 288 weights
+and 32 biases, 320 in all. Batch norm learns a scale and a shift for each
+channel, another 2 x 32 = 64. So block 1 has 384.
+
+Count block 2 (32 to 64 channels), block 3 (64 to 128) and the output
+layer (128 features to 15 classes). Check against `tr$layers`.
+
+```{r count, exercise=TRUE, exercise.lines=12}
+block1 <- 32 * 1 * 3 * 3 + 32 + 2 * 32
+# TO DO: complete the next three lines. Follow block1: filters x input
+# channels x 3 x 3 weights, one bias per filter, 2 batch norm numbers per
+# channel. The output layer has one weight per (class, feature) pair and
+# one bias per class; it has no batch norm.
+block2 <-
+block3 <-
+output <-
+c(block1, block2, block3, output)
+tr$layers
+```
+
+```{r count-solution}
+block1 <- 32 * 1 * 3 * 3 + 32 + 2 * 32
+block2 <- 64 * 32 * 3 * 3 + 64 + 2 * 64
+block3 <- 128 * 64 * 3 * 3 + 128 + 2 * 128
+output <- 15 * 128 + 15
+c(block1, block2, block3, output)
+tr$layers
+```
+
+## A convolution by hand
+
+A 3 x 3 convolution slides a 3 x 3 filter over the image. At each position
+it multiplies each of the 9 filter weights by the pixel under it, element
+by element, and adds the 9 products. In R that is `sum(w * patch)`; it is
+not the matrix product `w %*% patch`. With
+`padding = 1` the image first gets a border of zeros, so the output has the
+same size as the input.
+
+Here is a tiny 十 and a filter that likes vertical strokes: it adds the
+middle column and subtracts the columns on either side.
+
+```{r toy-look, exercise=TRUE}
+xo(toy)
+vert
+```
+
+```{r toy-conv, exercise=TRUE, exercise.lines=11}
+w <- vert                 # the filter
+pad <- matrix(0, 9, 9)
+pad[2:8, 2:8] <- toy
+out <- matrix(0, 7, 7)
+for (r in 1:7) for (c in 1:7)
+  out[r, c] <- sum(w * pad[r:(r + 2), c:(c + 2)])
+out
+xo(out >= 3)
+```
+
+```{r q-toy}
+question("Where is the output large?",
+  answer("along the vertical stroke", correct = TRUE),
+  answer("along the horizontal stroke"),
+  answer("everywhere there is ink"),
+  allow_retry = TRUE
+)
+```
+
+Now go back to the convolution box above and change its first line to
+`w <- t(vert)`. `t()` transposes the filter, so it adds the middle *row* and
+subtracts the rows above and below:
+
+```{r tvert}
+t(vert)
+```
+
+Which stroke lights up now?
+
+### The same on a real character
+
+The network does exactly this with its first-layer filters. Its input is
+the image after `1 - x` and standardising. Filter 1 of the trained network
+and its output for 零:
+
+```{r real-conv, exercise=TRUE, exercise.lines=14, fig.width=7, fig.height=2.6}
+x <- (1 - imgs[1, , ] - mu) / sdv
+w <- after$params[["features.0.0.weight"]][1, 1, , ]
+b <- after$params[["features.0.0.bias"]][1]
+pad <- matrix(0, 66, 66)
+pad[2:65, 2:65] <- x
+conv <- matrix(b, 64, 64)
+for (r in 1:64) for (c in 1:64)
+  conv[r, c] <- conv[r, c] + sum(w * pad[r:(r + 2), c:(c + 2)])
+max(abs(conv - after$block1$conv[1, , ]))    # torch's result
+par(mfrow = c(1, 3), mar = c(0.5, 0.5, 2, 0.5))
+show_img(imgs[1, , ], "input")
+show_signed(w, "filter 1")
+show_signed(conv, "output")
+```
+
+The difference is about one in a million. Torch stored the input image in
+single precision, about 7 digits; R works with about 16.
+
+The double loop visits each pixel. The same result comes from adding 9
+shifted copies of the image, one for each filter weight. Fill in the
+shifted copy:
+
+```{r shift-conv, exercise=TRUE, exercise.lines=13}
+x <- (1 - imgs[1, , ] - mu) / sdv
+w <- after$params[["features.0.0.weight"]][1, 1, , ]
+b <- after$params[["features.0.0.bias"]][1]
+pad <- matrix(0, 66, 66)
+pad[2:65, 2:65] <- x
+conv <- matrix(b, 64, 64)
+for (a in 1:3) for (c in 1:3)
+  # TO DO: fill in pad[ , ] with 64 rows and 64 columns of pad.
+  # Which ones does weight w[a, c] multiply? For w[1, 1] it is
+  # pad[1:64, 1:64]; for w[2, 2], the centre, it is the image itself.
+  conv <- conv + w[a, c] * pad[ , ]
+max(abs(conv - after$block1$conv[1, , ]))
+```
+
+```{r shift-conv-solution}
+x <- (1 - imgs[1, , ] - mu) / sdv
+w <- after$params[["features.0.0.weight"]][1, 1, , ]
+b <- after$params[["features.0.0.bias"]][1]
+pad <- matrix(0, 66, 66)
+pad[2:65, 2:65] <- x
+conv <- matrix(b, 64, 64)
+for (a in 1:3) for (c in 1:3)
+  conv <- conv + w[a, c] * pad[a:(a + 63), c:(c + 63)]
+max(abs(conv - after$block1$conv[1, , ]))
+```
+
+### Convolution as one matrix product
+
+The 9 shifted copies can be laid side by side. Each copy becomes one column
+of a 4096 x 9 matrix `X`: row `i` of `X` holds the 9 pixels that sit under
+the filter when it is at position `i`. Each filter becomes one column of a
+9 x 4 matrix `W`. Then a single `X %*% W` gives the output of 4 filters at
+every position. Each element-wise multiply-and-add from the loop is now one
+row of `X` times one column of `W`.
+
+```{r im2col, exercise=TRUE, exercise.lines=22}
+x <- (1 - imgs[1, , ] - mu) / sdv
+pad <- matrix(0, 66, 66)
+pad[2:65, 2:65] <- x
+# one column per filter position, in the order as.vector(w) uses
+X <- matrix(0, 64 * 64, 9)
+for (a in 1:3) for (c in 1:3)
+  X[, (c - 1) * 3 + a] <- as.vector(pad[a:(a + 63), c:(c + 63)])
+# one column per filter: the first 4 of the 32 trained filters
+wt <- after$params[["features.0.0.weight"]]     # 32 x 1 x 3 x 3
+b  <- after$params[["features.0.0.bias"]]
+W <- matrix(0, 9, 4)
+for (j in 1:4) W[, j] <- as.vector(wt[j, 1, , ])
+out <- X %*% W + matrix(b[1:4], 64 * 64, 4, byrow = TRUE)
+dim(X); dim(W); dim(out)
+# column j of out is output map j, stored column by column
+diffs <- numeric(4)
+for (j in 1:4)
+  diffs[j] <- max(abs(matrix(out[, j], 64, 64) - after$block1$conv[j, , ]))
+diffs
+```
+
+```{r q-im2col}
+question("Block 2's convolution takes the output of block 1, 32 channels of 32 x 32 maps, and has 64 filters. What are the shapes of X and W there?",
+  answer("X is 1024 x 288, W is 288 x 64", correct = TRUE,
+         message = "1024 = 32 x 32 positions; 288 = 32 channels x 3 x 3 numbers under the filter at each position."),
+  answer("X is 256 x 288, W is 288 x 64",
+         message = "16 x 16 is the size after block 2's max pool. The convolution comes first, on 32 x 32 maps."),
+  answer("X is 1024 x 9, W is 9 x 64",
+         message = "Each block-2 filter covers all 32 input channels, not one."),
+  answer("X is 1024 x 64, W is 64 x 288"),
+  allow_retry = TRUE
+)
+```
+
+<div class="alert alert-info">
+
+**How torch does this fast**
+
+`nn_conv2d`, batch norm, ReLU and max pool are each a single operation in
+the C++ library underneath R torch:
+
+```
+R:        nn_conv2d(...)(x)
+            |  Rcpp
+lantern:  a C library shipped with the torch package
+            |
+libtorch: picks a kernel for the device and number type
+            |
+CPU: oneDNN      NVIDIA GPU: cuDNN, cuBLAS      Mac GPU: Metal (MPS)
+```
+
+- **A matrix product.** The libraries turn convolution into a matrix
+  product, as above, or into something equivalent that never builds the
+  large `X`. Block 2 alone is about 19 million multiply-adds per image,
+  none depending on another, and a GPU runs thousands of them at once.
+  The backward pass is made of convolutions too, so it is just as fast.
+- **The GPU works in the background.** Calling the network only queues work
+  on the GPU and returns at once. R waits only when it needs a number back,
+  for example from `as_array()` or `$item()`. Copies between the GPU and R
+  are slow, so training code keeps tensors on the GPU and copies rarely.
+- **Single precision.** GPUs are fast in float32, about 7 digits, and faster
+  still in float16. The Mac GPU has no float64 at all. This is why the conv
+  you computed differs from torch's by about one in a million. GPUs also add
+  numbers in an order that can change between runs, so two training runs
+  are not exactly the same.
+
+</div>
+
+### All 32 filters, before and after training
+
+```{r filters, exercise=TRUE, fig.width=8, fig.height=4.6}
+f0 <- tr$epochs$filters[[1]]                             # before training
+f1 <- tr$epochs$filters[[tr$settings$best_epoch + 1]]    # best epoch
+par(mfrow = c(4, 16), mar = c(0.2, 0.2, 0.2, 0.2))
+for (k in 1:32) show_signed(f0[k, 1, , ])
+for (k in 1:32) show_signed(f1[k, 1, , ])
+```
+
+The top two rows are the random starting filters, the bottom two the
+trained ones.
+
+## Batch norm, ReLU and max pool
+
+After the convolution, each block applies three more layers.
+
+**Batch norm** rescales each channel. In training it uses the mean and
+variance of that channel over the whole batch (all images, rows and
+columns), then applies a learned scale and shift:
+
+`(conv - batch mean) / sqrt(batch variance + 0.00001) * scale + shift`
+
+The trace saved the batch mean and variance of the 8 images for channels 1 to
+32. The scale and shift are parameters `features.0.1.weight` and
+`features.0.1.bias`.
+
+```{r bn, exercise=TRUE, exercise.lines=10}
+conv  <- after$block1$conv[1, , ]          # image 1, channel 1
+scale <- after$params[["features.0.1.weight"]][1]
+shift <- after$params[["features.0.1.bias"]][1]
+bn <- (conv - after$bn_batch_mean[1]) / sqrt(after$bn_batch_var[1] + 1e-5) *
+  scale + shift
+max(abs(bn - after$block1$bn[1, , ]))
+```
+
+**ReLU** sets negative values to 0.
+
+**Max pool** cuts each channel's map into squares of 2 x 2 pixels that do
+not overlap: rows 1-2 with columns 1-2, rows 1-2 with columns 3-4, and so
+on. Each square is replaced by its largest value. A 4 x 4 map has four such
+squares, so it becomes 2 x 2:
+
+```{r toy-pool, exercise=TRUE}
+m <- matrix(c(1, 5, 0, 2,
+              3, 2, 1, 1,
+              0, 0, 7, 4,
+              6, 1, 3, 8), 4, 4, byrow = TRUE)
+m
+pool <- matrix(0, 2, 2)
+for (i in 1:2) for (j in 1:2)
+  pool[i, j] <- max(m[2 * i - 1:0, 2 * j - 1:0])
+pool
+```
+
+`2 * i - 1:0` is `c(2 * i - 1, 2 * i)`, the two rows of square `i`.
+
+In block 1 each map is 64 x 64, so it has 32 x 32 squares and becomes
+32 x 32. The strongest response in each square survives, wherever in the
+square it was. Do the same for the real map:
+
+```{r relu-pool, exercise=TRUE, exercise.lines=10}
+relu <- pmax(after$block1$bn[1, , ], 0)
+max(abs(relu - after$block1$relu[1, , ]))
+pool <- matrix(0, 32, 32)
+for (i in 1:32) for (j in 1:32)
+  pool[i, j] <-
+max(abs(pool - after$block1$pool[1, , ]))
+```
+
+```{r relu-pool-solution}
+relu <- pmax(after$block1$bn[1, , ], 0)
+max(abs(relu - after$block1$relu[1, , ]))
+pool <- matrix(0, 32, 32)
+for (i in 1:32) for (j in 1:32)
+  pool[i, j] <- max(relu[2 * i - 1:0, 2 * j - 1:0])
+max(abs(pool - after$block1$pool[1, , ]))
+```
+
+### Training mode and evaluation mode
+
+Batch norm also keeps running averages of the batch means and variances
+over training. These are not learned by gradients; torch calls them
+buffers. In evaluation mode, `net$eval()`, batch norm uses the running
+averages instead of the current batch. So the same image can give different
+outputs in the two modes.
+
+```{r modes, exercise=TRUE}
+names(after$buffers)
+round(after$logits[1, ], 2)         # training mode: statistics of this batch
+round(after$logits_eval[1, ], 2)    # evaluation mode: running averages
+labs[max.col(after$logits)]
+labs[max.col(after$logits_eval)]
+```
+
+## From features to a loss
+
+After block 3, average pooling takes the mean of each channel's 8 x 8 map,
+giving 128 numbers per image. Check:
+
+```{r avgpool, exercise=TRUE}
+dim(after$blocks[[3]])
+feat <- apply(after$blocks[[3]], c(1, 2), mean)
+max(abs(feat - after$features))
+```
+
+The output layer is a matrix product: 15 scores, the **logits**, per image.
+Softmax turns them into probabilities, and the loss is the mean of
+`-log(probability of the right character)`.
+
+The trace was made with dropout off, so you can reproduce the logits.
+Complete the softmax and the loss:
+
+```{r logits, exercise=TRUE, exercise.lines=16}
+W <- after$params[["classifier.2.weight"]]     # 15 x 128
+b <- after$params[["classifier.2.bias"]]
+logits <- after$features %*% t(W) + matrix(b, 8, 15, byrow = TRUE)
+max(abs(logits - after$logits))
+# TO DO: complete the next two lines.
+# p: 8 x 15, exp() of each logit divided by its row's total, so rows sum to 1.
+# loss: for each image take p at its right character (batch$code);
+# p[cbind(rows, cols)] picks one entry per row. Then -mean(log(...)).
+p <-
+loss <-
+c(loss, after$loss)
+```
+
+```{r logits-solution}
+W <- after$params[["classifier.2.weight"]]     # 15 x 128
+b <- after$params[["classifier.2.bias"]]
+logits <- after$features %*% t(W) + matrix(b, 8, 15, byrow = TRUE)
+max(abs(logits - after$logits))
+p <- exp(logits) / rowSums(exp(logits))
+loss <- -mean(log(p[cbind(1:8, batch$code)]))
+c(loss, after$loss)
+```
+
+Before training, the loss was `r round(before$loss, 2)`, and every image got
+the same answer:
+
+```{r before-pred, exercise=TRUE}
+before$loss
+log(15)
+labs[max.col(before$logits)]
+labs[max.col(after$logits)]
+```
+
+```{r q-log15}
+question("Why is the loss before training close to log(15)?",
+  answer("Random weights give each of the 15 characters probability near 1/15, and -log(1/15) = log(15)",
+         correct = TRUE),
+  answer("The loss is always log of the number of classes"),
+  answer("Because there are 15 writers in the validation set"),
+  allow_retry = TRUE
+)
+```
+
+## Gradients
+
+`loss$backward()` computes, for every weight, how fast the loss changes when
+that weight changes: the **gradient**. Torch stores it in `$grad`, the same
+shape as the weight.
+
+```{r grad-shapes, exercise=TRUE}
+dim(after$params[["features.0.0.weight"]])
+dim(after$grads[["features.0.0.weight"]])
+```
+
+### Checking a gradient by finite differences
+
+The trace script took the weight with the largest gradient in two layers,
+moved it up and down by 0.000001, and recomputed the loss each time. The
+change in loss divided by the change in weight should match the gradient.
+
+```{r fd, exercise=TRUE}
+after$finite_diff
+before$finite_diff
+```
+
+The script had to work in double precision. In single precision, the
+rounding error of the loss swamps a change this small, and a larger change
+crosses the kinks of ReLU and max pool for some pixels.
+
+### The gradient of the logits
+
+For softmax followed by this loss, the gradient with respect to the logits
+has a simple form: `(p - y) / n`, where `p` holds the probabilities, `y` is 1
+for the right character and 0 otherwise, and `n` is the number of images.
+Check it before training, when the probabilities are spread out. Then try
+`after` instead of `before`.
+
+```{r grad-logits, exercise=TRUE, exercise.lines=10}
+p <- before$prob
+y <- matrix(0, 8, 15)
+y[cbind(1:8, batch$code)] <- 1
+g <- (p - y) / 8
+max(abs(g - before$grad_logits))
+round(g[1, ], 3)
+```
+
+The gradient pushes the right character's logit up (negative gradient, since
+the weights move against it) and the others down, each in proportion to its
+probability.
+
+### The gradient of the output layer
+
+The logits are `features %*% t(W) + b`. By the chain rule, the gradient of
+`W` is the gradient of the logits multiplied by the features. Find the
+matrix product that gives a 15 x 128 result, and the gradient of `b`:
+
+```{r grad-w, exercise=TRUE, exercise.lines=13}
+g <- after$grad_logits                     # 8 x 15
+f <- after$features                        # 8 x 128
+# TO DO: complete the next two lines.
+# gW must be 15 x 128: which product of g and f, using t() where
+# needed, has that shape?
+# gb: b is added to the logits of all 8 images, so add up g over images.
+gW <-
+gb <-
+max(abs(gW - after$grads[["classifier.2.weight"]]))
+max(abs(gb - after$grads[["classifier.2.bias"]]))
+```
+
+```{r grad-w-solution}
+g <- after$grad_logits                     # 8 x 15
+f <- after$features                        # 8 x 128
+gW <- t(g) %*% f
+gb <- colSums(g)
+max(abs(gW - after$grads[["classifier.2.weight"]]))
+max(abs(gb - after$grads[["classifier.2.bias"]]))
+```
+
+Torch continues this way backwards through every layer. Nothing else is
+going on in `backward()`.
+
+### Why `opt$zero_grad()` comes first
+
+`backward()` adds to `$grad`; it does not replace it. The trace script
+called `backward()` a second time without zeroing:
+
+```{r twice, exercise=TRUE}
+after$bias_grad_twice / after$grads[["classifier.2.bias"]]
+```
+
+Without `opt$zero_grad()`, each step would use the sum of all earlier
+gradients.
+
+### Gradients of the input
+
+The gradient can also be taken with respect to the input pixels. It shows
+where a small change of ink would change the loss most.
+
+```{r saliency, exercise=TRUE, fig.width=8, fig.height=2.2}
+par(mfrow = c(2, 8), mar = c(0.3, 0.3, 1.5, 0.3))
+for (k in 1:8) show_img(imgs[k, , ], batch$value[k])
+for (k in 1:8) show_signed(after$grad_input[k, , ])
+```
+
+## Adam
+
+`opt$step()` moves each weight against its gradient. Plain gradient descent
+(SGD) moves it by `lr * gradient`. Adam keeps two running averages for each
+weight, of the gradient (`exp_avg`, m) and of its square (`exp_avg_sq`, v):
+
+```
+m <- 0.9 * m + 0.1 * g
+v <- 0.999 * v + 0.001 * g^2
+w <- w - lr * (m / (1 - 0.9^t)) / (sqrt(v / (1 - 0.999^t)) + 1e-8)
+```
+
+where `t` counts the steps. The divisions by `1 - 0.9^t` and `1 - 0.999^t`
+correct for m and v starting at 0.
+
+The trace saved, at steps 1, 2 and 100, the gradient, the weight before and
+after the step, and m and v after the step, for two weight tensors.
+
+```{r adam-parts, exercise=TRUE}
+names(tr$adam)
+names(tr$adam$step1)
+names(tr$adam$step1[["features.0.0.weight"]])
+```
+
+### Step 1 by hand
+
+```{r adam1, exercise=TRUE, exercise.lines=10}
+a <- tr$adam$step1[["features.0.0.weight"]]
+m <- 0.1 * a$grad
+v <- 0.001 * a$grad^2
+w <- a$weight_before - lr * (m / (1 - 0.9)) / (sqrt(v / (1 - 0.999)) + 1e-8)
+max(abs(w - a$weight_after))
+range(abs(a$weight_after - a$weight_before))   # how far each weight moved
+range(abs(lr * a$grad))                        # how far SGD would move them
+```
+
+```{r q-adam1}
+question("At step 1, every weight moved by almost exactly `lr`. Why?",
+  answer("At step 1, m / (1 - 0.9) is g and sqrt(v / (1 - 0.999)) is |g|, so the step is lr times the sign of g",
+         correct = TRUE),
+  answer("Adam clips the gradients"),
+  answer("All the gradients happen to be the same size"),
+  allow_retry = TRUE
+)
+```
+
+### Step 2 by hand
+
+Use m and v from step 1 and the new gradient:
+
+```{r adam2, exercise=TRUE, exercise.lines=16}
+a1 <- tr$adam$step1[["features.0.0.weight"]]
+a2 <- tr$adam$step2[["features.0.0.weight"]]
+m1 <- 0.1 * a1$grad
+v1 <- 0.001 * a1$grad^2
+# TO DO: complete the next two lines with the update rules for m and v
+# shown above. m1 and v1 are those rules applied once, starting from 0;
+# now apply them again with the step-2 gradient, a2$grad.
+m2 <-
+v2 <-
+w2 <- a2$weight_before - lr * (m2 / (1 - 0.9^2)) / (sqrt(v2 / (1 - 0.999^2)) + 1e-8)
+max(abs(w2 - a2$weight_after))
+max(abs(m2 - a2$exp_avg))
+```
+
+```{r adam2-solution}
+a1 <- tr$adam$step1[["features.0.0.weight"]]
+a2 <- tr$adam$step2[["features.0.0.weight"]]
+m1 <- 0.1 * a1$grad
+v1 <- 0.001 * a1$grad^2
+m2 <- 0.9 * m1 + 0.1 * a2$grad
+v2 <- 0.999 * v1 + 0.001 * a2$grad^2
+w2 <- a2$weight_before - lr * (m2 / (1 - 0.9^2)) / (sqrt(v2 / (1 - 0.999^2)) + 1e-8)
+max(abs(w2 - a2$weight_after))
+max(abs(m2 - a2$exp_avg))
+```
+
+### Step 100
+
+By step 100 the averages have history. The saved m and v are already
+updated, so the step can be checked directly. Compare the step sizes with
+those of SGD for the same gradient:
+
+```{r adam100, exercise=TRUE, exercise.lines=12, fig.width=7, fig.height=3.2}
+a <- tr$adam$step100[["classifier.2.weight"]]
+w <- a$weight_before -
+  lr * (a$exp_avg / (1 - 0.9^100)) / (sqrt(a$exp_avg_sq / (1 - 0.999^100)) + 1e-8)
+max(abs(w - a$weight_after))
+move <- abs(a$weight_after - a$weight_before)
+par(mfrow = c(1, 2))
+hist(move / lr, main = "Adam: move / lr", xlab = "")
+hist(abs(a$grad), main = "SGD: |gradient|", xlab = "")
+```
+
+Adam's moves stay on the scale of `lr` for every weight. SGD's would follow
+the size of the gradient, which differs by orders of magnitude between
+weights and between layers.
+
+## Training over time
+
+The script recorded the loss of every batch, and the size (square root of
+the sum of squares) of each parameter's gradient, of the parameter itself,
+and of each update.
+
+```{r loss-curve, exercise=TRUE, fig.width=7, fig.height=3.5}
+st <- tr$steps
+plot(st$loss, type = "l", col = "grey50", log = "y",
+     xlab = "step", ylab = "training loss (batch of 64)")
+abline(v = which(diff(st$epoch) == 1), col = "grey85")
+```
+
+How large is each update relative to the weights it changes?
+
+```{r update-ratio, exercise=TRUE, fig.width=7, fig.height=3.5}
+st <- tr$steps
+w_names <- c("features.0.0.weight", "features.1.0.weight",
+             "features.2.0.weight", "classifier.2.weight")
+ratio <- st$update_norm[, w_names] / st$weight_norm[, w_names]
+matplot(ratio, type = "l", lty = 1, log = "y", xlab = "step",
+        ylab = "size of update / size of weights")
+legend("topright", c("conv 1", "conv 2", "conv 3", "output"),
+       col = 1:4, lty = 1, bty = "n")
+```
+
+### Validation accuracy
+
+After each epoch the script measured the validation writers (71 to 85), in
+evaluation mode:
+
+```{r valid, exercise=TRUE, fig.width=7, fig.height=3.5}
+v <- tr$epochs$valid
+v
+plot(v$epoch, v$acc, type = "b", xlab = "epoch", ylab = "validation accuracy")
+```
+
+The training loss falls fairly steadily, but validation accuracy jumps
+around from one epoch to the next.
+
+Both plots of the training steps above have a spike at each epoch boundary.
+There are 70 training writers with 150 drawings each, and batches of 64.
+Which batch is unusual?
+
+```{r last-batch, exercise=TRUE}
+st <- tr$steps
+(70 * 150) %% 64                               # images in the last batch
+last <- which(diff(c(st$epoch, 16)) == 1)      # last step of each epoch
+g <- st$grad_norm[, "classifier.2.weight"]
+median(g[last]) / median(g[-last])
+round(st$loss[last], 2)
+median(st$loss)
+```
+
+```{r running, exercise=TRUE, fig.width=7, fig.height=3.5}
+run_mean <- sapply(tr$epochs$bn1_running, function(r) r$mean)   # 32 x epochs
+matplot(t(run_mean), type = "l", lty = 1, xlab = "epoch",
+        ylab = "running mean, block 1 batch norm")
+```
+
+```{r q-swings}
+question_text(
+  paste("Validation is measured in evaluation mode, with batch norm's running",
+        "averages. Using what you have seen in this module, suggest why",
+        "validation accuracy could swing while the training loss does not,",
+        "and what you would record or change to test your idea."),
+  answer_fn(function(value) {
+    correct(paste("Compare your idea with the section on training and",
+        "evaluation mode, and with the update sizes above."))
+  }),
+  rows = 4, allow_retry = TRUE
+)
+```
