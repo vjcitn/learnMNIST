@@ -310,3 +310,78 @@ write_pairs = function(pairs, img_dir, out_dir, width = 128,
       fileEncoding = "UTF-8")
   invisible(pairs)
 }
+
+#' write a large training set of composed numeral images
+#' @description Samples `n_per_pair` examples of each of the 60 numerals from
+#' the training writers (1-70) and writes them to `out_dir`. Drawings are
+#' reused across pairs, but no (writer, left drawing, right drawing) triple
+#' repeats, so there are at most 7000 examples per numeral. Gaps and small
+#' vertical shifts are drawn at random for each pair. About 1.3 kB per image.
+#' @param img_dir folder returned by [unpack_imgs()]
+#' @param out_dir folder to create; it must not exist
+#' @param n_per_pair number of examples of each numeral, at most 7000
+#' @param align vertical alignment, see [join_chars()]
+#' @param width number of columns of each composed image
+#' @param seed if not `NULL`, passed to [set.seed()] before sampling
+#' @param ... passed to [sample_pairs()], e.g. `gap_range`, `max_shift`
+#' @return invisibly, the table written to `out_dir/pairs.csv`; see
+#' [write_pairs()]
+#' @examples
+#' thep = unpack_imgs()
+#' out = tempfile()
+#' tr = write_train_pairs(thep, out, n_per_pair = 5, seed = 1)
+#' nrow(tr)
+#' head(dir(out))
+#' @export
+write_train_pairs = function(img_dir, out_dir, n_per_pair,
+    align = c("center", "none"), width = 128, seed = NULL, ...) {
+  align = match.arg(align)
+  stopifnot(length(n_per_pair) == 1, n_per_pair >= 1, n_per_pair <= 7000)
+  if (!is.null(seed)) set.seed(seed)
+  pairs = sample_pairs("train", n_per_pair = n_per_pair, reuse = TRUE, ...)
+  write_pairs(pairs, img_dir, out_dir, width = width, align = align)
+}
+
+#' build a full train/valid/test dataset of composed numeral images
+#' @description Samples pairs for each split with [sample_pairs()] and writes
+#' them with [write_pairs()], into `train/`, `valid/` and `test/` subfolders
+#' of `out_dir`. Training pairs may reuse drawings; validation and test pairs
+#' do not (see [sample_pairs()]).
+#' @param img_dir folder returned by [unpack_imgs()]
+#' @param out_dir folder to create; it must not exist. Will contain `train/`,
+#' `valid/` and `test/` subfolders, each with its own `pairs.csv`
+#' @param n_per_pair named integer vector or list with elements `train`,
+#' `valid` and `test`, the number of examples of each numeral in that split;
+#' `test` must be at most 7 (see [sample_pairs()])
+#' @param align vertical alignment, see [join_chars()]
+#' @param width number of columns of each composed image
+#' @param seed if not `NULL`, passed to [set.seed()] before sampling, for
+#' reproducibility
+#' @return invisibly, the row-bound `pairs` data.frames of all three splits,
+#' with the added columns described in [write_pairs()]
+#' @examples
+#' thep = unpack_imgs()
+#' out = tempfile()
+#' pp = build_pair_dataset(thep, out,
+#'     n_per_pair = c(train = 4, valid = 2, test = 2), seed = 1)
+#' dir(out)
+#' table(pp$split)
+#' @export
+build_pair_dataset = function(img_dir, out_dir,
+    n_per_pair = c(train = NA, valid = NA, test = NA),
+    align = c("center", "none"), width = 128, seed = NULL) {
+  align = match.arg(align)
+  splits = c("train", "valid", "test")
+  stopifnot(!file.exists(out_dir), dir.create(out_dir, recursive = TRUE),
+      all(splits %in% names(n_per_pair)), !anyNA(n_per_pair[splits]),
+      n_per_pair["test"] <= 7)
+  if (!is.null(seed)) set.seed(seed)
+  pieces = vector("list", length(splits))
+  for (i in seq_along(splits)) {
+    s = splits[i]
+    pairs = sample_pairs(s, n_per_pair = n_per_pair[[s]])
+    pieces[[i]] = write_pairs(pairs, img_dir, file.path(out_dir, s),
+        width = width, align = align)
+  }
+  invisible(do.call(rbind, pieces))
+}
