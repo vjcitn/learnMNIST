@@ -703,6 +703,74 @@ sits on and around the strokes: blank margins far from the character hardly
 matter. The fine grid pattern comes from max pool. Of each 2 x 2 square
 only the largest value is passed on, so only that pixel gets a gradient.
 
+### Erasing ink instead
+
+The gradient asks about a tiny change at one pixel. A blunter question:
+erase all the ink in an 8 x 8 patch and run the network again. The trace
+script did this for patches starting every 4 pixels, 15 x 15 = 225
+positions, so 225 forward passes per image, in evaluation mode. This is
+**occlusion**. It is the finite-difference idea used below to check
+gradients, with a large change instead of a tiny one.
+
+```{r occlusion, exercise=TRUE, exercise.lines=22, fig.width=7, fig.height=2.6}
+i <- 1                    # the image, 1 to 8
+k <- batch$code[i]        # its class
+occ <- tr$occlusion
+dim(occ$logits)           # image, patch row, patch column, class
+occ$starts                # first row (or column) of each patch
+# one of the 225 inputs: patch 7, 7 erased, rows and columns 25 to 32
+img <- imgs[i, , ]
+img[25:32, 25:32] <- 0
+# TO DO: assign logit_drop, a 15 x 15 matrix: how much the logit of class k
+# fell when each patch was erased. occ$logits_full[i, k] is the logit
+# with nothing erased; occ$logits[i, , , k] holds it for every patch.
+logit_drop   # TO DO: assign a value here
+# in how many of the 225 does the prediction change?
+sum(apply(occ$logits[i, , , ], c(1, 2), which.max) != k)
+par(mfrow = c(1, 3), mar = c(0.5, 0.5, 2, 0.5))
+show_img(imgs[i, , ], batch$value[i])
+show_img(img, "patch 7, 7 erased")
+show_signed(logit_drop, "logit drop")
+```
+
+```{r occlusion-solution}
+i <- 1                    # the image, 1 to 8
+k <- batch$code[i]        # its class
+occ <- tr$occlusion
+dim(occ$logits)           # image, patch row, patch column, class
+occ$starts                # first row (or column) of each patch
+# one of the 225 inputs: patch 7, 7 erased, rows and columns 25 to 32
+img <- imgs[i, , ]
+img[25:32, 25:32] <- 0
+logit_drop <- occ$logits_full[i, k] - occ$logits[i, , , k]
+# in how many of the 225 does the prediction change?
+sum(apply(occ$logits[i, , , ], c(1, 2), which.max) != k)
+par(mfrow = c(1, 3), mar = c(0.5, 0.5, 2, 0.5))
+show_img(imgs[i, , ], batch$value[i])
+show_img(img, "patch 7, 7 erased")
+show_signed(logit_drop, "logit drop")
+```
+
+Red patches are where erasing the ink lowered the score of the right
+character: the network relied on that ink. Blue patches raised it. Patches
+on blank paper are pale grey, because erasing blank paper changes nothing.
+Patches overlap, so each stroke shows up in several cells.
+
+Try `i <- 8`, for 万, where some patches change the prediction. Then try
+`i <- 2`, for 一, and compare with the CAM of 一 in the previous section.
+
+```{r q-occlusion}
+question("The CAM of 一 showed the blank space above and below the stroke voting for 一. Occlusion shows only the stroke. Why?",
+  answer("Occlusion can only erase ink that is there, so it cannot test what blank space contributes",
+         correct = TRUE),
+  answer("The CAM is wrong",
+         message = "The CAM is exact: its cells add up to the logit. The two methods ask different questions."),
+  answer("Occlusion uses evaluation mode",
+         message = "Evaluation mode changes the scores a little, not where the evidence is."),
+  allow_retry = TRUE
+)
+```
+
 ### Gradients of the weights
 
 Training needs the same thing for the weights instead of the pixels.

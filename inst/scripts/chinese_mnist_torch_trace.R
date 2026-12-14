@@ -10,6 +10,8 @@
 #            at every step
 #   epochs   validation loss and accuracy, first-layer filters and the first
 #            batch norm's running statistics, after each epoch
+#   occlusion  logits of the trained network, in evaluation mode, for the
+#            fixed batch with each 8 x 8 patch in turn erased
 # The list is saved with saveRDS() to out_file, which the torch-steps
 # tutorial reads; see the end of this file.
 #
@@ -193,6 +195,43 @@ snapshot <- function(net) {
   out
 }
 
+# ---- occlusion -------------------------------------------------------------------
+# For each image of the fixed batch, erase the ink in an 8 x 8 patch, for
+# patches every 4 pixels, and record the logits of all versions. Evaluation
+# mode, so each image is scored on its own. images: n x 64 x 64, as read from
+# the files (ink near 1).
+occlusion_scan <- function(net, images, mu, sdv, size = 8, stride = 4) {
+  cp <- Net()
+  cp$load_state_dict(lapply(net$state_dict(), function(p) p$cpu()))
+  cp$to(dtype = torch_double())
+  cp$eval()
+  starts <- seq(1, 64 - size + 1, by = stride)
+  n <- length(starts)
+  logits <- array(0, c(dim(images)[1], n, n, 15))
+  for (i in seq_len(dim(images)[1])) {
+    xs <- array(0, c(n * n, 1, 64, 64))
+    v <- 0
+    for (a in seq_len(n)) for (b in seq_len(n)) {
+      img <- images[i, , ]
+      img[starts[a] + 0:(size - 1), starts[b] + 0:(size - 1)] <- 0
+      v <- v + 1
+      xs[v, 1, , ] <- (1 - img - mu) / sdv
+    }
+    out <- with_no_grad(as_r(cp(torch_tensor(xs, dtype = torch_double()))))
+    v <- 0
+    for (a in seq_len(n)) for (b in seq_len(n)) {
+      v <- v + 1
+      logits[i, a, b, ] <- out[v, ]
+    }
+  }
+  x0 <- array(0, c(dim(images)[1], 1, 64, 64))
+  x0[, 1, , ] <- (1 - images - mu) / sdv
+  logits_full <- with_no_grad(as_r(cp(torch_tensor(x0, dtype = torch_double()))))
+  list(size = size, stride = stride, starts = starts, logits = logits,
+       logits_full = logits_full)
+}
+
+snap_images <- aperm(array(pix[, snap_idx], c(64, 64, length(snap_idx))), c(3, 1, 2))
 snap <- list(init = snapshot(net))
 
 # ---- training loop with traces -------------------------------------------------
@@ -282,6 +321,7 @@ net$load_state_dict(best_state)
 best <- which.min(valid$loss)
 cat(sprintf("Using weights from epoch %d\n", best))
 snap$final <- snapshot(net)
+occ <- occlusion_scan(net, snap_images, mu, sdv)
 
 # ---- layer table ----------------------------------------------------------------
 # output shape of each layer for one image, and the number of parameters
@@ -305,12 +345,13 @@ trace <- list(
   labs = labs,
   batch = data.frame(file = files[snap_idx], code = snap_codes,
                      character = labs[snap_codes], value = meta$value[snap_idx]),
-  images = aperm(array(pix[, snap_idx], c(64, 64, length(snap_idx))), c(3, 1, 2)),
+  images = snap_images,
   layers = layer_tab,
   snap = snap,
   adam = adam,
   steps = steps,
-  epochs = list(valid = valid, filters = filters, bn1_running = running)
+  epochs = list(valid = valid, filters = filters, bn1_running = running),
+  occlusion = occ
 )
 saveRDS(trace, out_file)
 cat("Saved", out_file, "\n")
