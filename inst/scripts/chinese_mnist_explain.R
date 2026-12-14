@@ -1,9 +1,9 @@
 # Explaining the tuned Chinese MNIST CNN.
 #
-# Run in the SAME R session right after chinese_mnist_caret.R has finished, so these
-# objects exist: fit, X, y, meta, chars, dev_idx, test_idx, to_images, pick_device.
-# (If you want to run it later, add  saveRDS(list(...))  for the data and
-#  torch_save(fit$finalModel$net, "best_cnn.pt") to the caret script.)
+# Run from inst/scripts. It needs fit, X, y, meta, chars, dev_idx, test_idx,
+# to_images and pick_device from caret_demo.R; if they are not in the session
+# it loads them from all4tune.rda. The network itself comes from best_cnn.pt,
+# because torch objects do not survive save() and load().
 #
 # Writes PNG files into ./explain/ :
 #   filters.png        first-layer 3x3 filters
@@ -14,13 +14,14 @@
 #   ablation.png       test accuracy lost when each final channel is zeroed
 
 library(torch)
+if (!exists("fit")) load("all4tune.rda")
 dir.create("explain", showWarnings = FALSE)
 
-USE_CJK <- TRUE        # set FALSE if Chinese labels render as boxes
-lab <- if (USE_CJK) chars else sprintf("c%02d", 1:15)
+USE_CJK <- FALSE       # TRUE labels plots with the characters, if your fonts have them
+lab <- if (USE_CJK) chars else as.character(meta$value[match(1:15, meta$code)])
 
-net   <- fit$finalModel$net
-dev   <- fit$finalModel$device
+dev   <- pick_device()
+net   <- torch_load("best_cnn.pt")$to(device = dev)
 depth <- fit$bestTune$depth
 net$eval()
 cat("Best config:\n"); print(fit$bestTune)
@@ -76,7 +77,7 @@ saliency <- function(xi, k) {
 }
 occlusion <- function(xi, k, size = 8, stride = 4) {
   starts <- seq(1, 64 - size + 1, by = stride); n <- length(starts)
-  bg <- xi$min()$item()
+  bg <- xi$max()$item()                               # background: strokes are low
   batch <- xi$expand(c(n * n, -1, -1, -1))$clone()
   idx <- 0
   for (r in starts) for (cc in starts) {
@@ -115,12 +116,13 @@ for (page in 1:3) {
 
 # ---- 4. embedding (pooled vector before the final linear layer) ---------------
 embed <- function(Xm) {
-  out <- list()
+  starts <- seq(1, nrow(Xm), by = 512)
+  out <- vector("list", length(starts))
   with_no_grad({
-    for (s in seq(1, nrow(Xm), by = 512)) {
-      e <- min(s + 511, nrow(Xm))
+    for (i in seq_along(starts)) {
+      s <- starts[i]; e <- min(s + 511, nrow(Xm))
       f <- run_blocks(to_images(Xm[s:e, , drop = FALSE])$to(device = dev), depth)
-      out[[length(out) + 1]] <- as.matrix(net[[depth + 1]](f)$flatten(start_dim = 2)$cpu())
+      out[[i]] <- as.matrix(net[[depth + 1]](f)$flatten(start_dim = 2)$cpu())
     }
   })
   do.call(rbind, out)
