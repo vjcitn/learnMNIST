@@ -71,6 +71,71 @@ par(mfrow = c(1, 8), mar = c(0.5, 0.5, 2, 0.5))
 for (k in 1:8) show_img(imgs[k, , ], batch$value[k])
 ```
 
+### What "the gradient of the loss" means
+
+The **loss** is one number that says how badly the network does on a batch.
+Here it is the average over the 8 images of −log P(correct character): 0 if
+the network is certain and right, large if it gives the right character
+little probability.
+
+The images are fixed, so the loss depends only on the weights. This network
+has `r format(sum(sapply(after$params, length)), big.mark = ",")` of them.
+Think of the loss as the height of a landscape. Each setting of all the
+weights is one point in a space with that many dimensions, and training
+walks around that space looking for low ground.
+
+Nobody can see a landscape in that many dimensions, but at the current point
+we can ask, for each weight on its own: if I nudge this one weight up a
+little, does the loss go up or down, and how fast? That is one slope per
+weight. Together the slopes are the **gradient**. It points in the direction
+where the loss rises fastest, so a training step moves the weights a small
+distance the other way:
+
+    new weights = old weights − learning rate × gradient
+
+That is the whole idea. The rest is detail:
+
+- Torch computes all the slopes at once, with the chain rule, working back
+  from the loss through the layers. That is what `loss$backward()` does.
+- Each step uses a different batch, so each step sees a slightly different
+  landscape. The walk is noisy, which turns out to help.
+- Adam, the optimizer used here, changes the step size of each weight
+  separately, but it still starts from the gradient.
+- The same question can be asked about the pixels instead of the weights:
+  how fast does the loss change if this pixel gets more ink? Those are the
+  saliency pictures in the Gradients section.
+
+### The loss is a negative log-likelihood
+
+This is maximum likelihood again. In the
+[linear models slides](https://vjcitn.github.io/2026vjc/slides/linear-models/28a-olsplus.html#joint-density)
+we wrote the log-likelihood of binary data as a function of `p`,
+`sum(log(dbinom(x, 1, p)))`, and maximized it with `optim()`. Then we let
+`p` depend on covariates, `plogis(beta[1] + beta[2] * male + beta[3] * age)`,
+and maximized over three parameters. `glm(family = "binomial")` gave the
+same answer.
+
+The CNN does the same with three changes:
+
+- **15 outcomes instead of 2.** Each image is one draw from a categorical
+  distribution, a multinomial with size 1, with probabilities
+  p<sub>1</sub>, ..., p<sub>15</sub>. Its likelihood is the probability of
+  the character it really is. Softmax plays the part of `plogis()`, and with
+  2 classes it *is* `plogis()`.
+- **Learned covariates.** The output layer is multinomial logistic
+  regression on 128 features. The convolution blocks make those features,
+  and their weights are estimated at the same time.
+- **Minimize instead of maximize.** The loss is minus the mean
+  log-likelihood. "Cross-entropy" is the name it has in machine learning.
+
+`optim()` handled 3 parameters by trying points near the current one. With
+95,055 that is hopeless, so we need the gradient, and a cheap way to get it.
+
+The choice of loss is the choice of a likelihood. Squared error is minus
+the log-likelihood of a normal model, which is why least squares is
+maximum likelihood there. Log loss for 0/1 outcomes is the Bernoulli
+likelihood, and cross-entropy is the categorical one.
+
 ### Helpers made for you
 
 | Name | What it is |
@@ -609,6 +674,24 @@ max(abs(logits - after$logits))
 p <- exp(logits) / rowSums(exp(logits))
 loss <- -mean(log(p[cbind(1:8, batch$code)]))
 c(loss, after$loss)
+```
+
+The same loss written as a likelihood, with `dmultinom()` in place of the
+`dbinom()` of the linear models slides. Each image is a multinomial draw of
+size 1: a vector of 15 counts, with a 1 at its character.
+
+```{r likelihood, exercise=TRUE, exercise.lines=14}
+p <- exp(after$logits) / rowSums(exp(after$logits))
+loglik <- numeric(8)
+for (i in 1:8) {
+  y <- numeric(15)
+  y[batch$code[i]] <- 1      # one-hot: which character it is
+  loglik[i] <- dmultinom(y, size = 1, prob = p[i, ], log = TRUE)
+}
+c(-mean(loglik), after$loss)
+# with only 2 classes, softmax is plogis()
+z <- c(0, 1.3)
+c(exp(z[2]) / sum(exp(z)), plogis(1.3))
 ```
 
 Before training, the loss was `r round(before$loss, 2)`, and every image got
