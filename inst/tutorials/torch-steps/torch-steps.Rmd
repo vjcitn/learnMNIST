@@ -245,13 +245,13 @@ layer (128 features to 15 classes). Check against `tr$layers`.
 
 ```{r count, exercise=TRUE, exercise.lines=12}
 block1 <- 32 * 1 * 3 * 3 + 32 + 2 * 32
-# TO DO: complete the next three lines. Follow block1: filters x input
+# TO DO: assign the next three values. Follow block1: filters x input
 # channels x 3 x 3 weights, one bias per filter, 2 batch norm numbers per
 # channel. The output layer has one weight per (class, feature) pair and
 # one bias per class; it has no batch norm.
-block2 <-
-block3 <-
-output <-
+block2   # TO DO: assign a value here
+block3   # TO DO: assign a value here
+output   # TO DO: assign a value here
 c(block1, block2, block3, output)
 tr$layers
 ```
@@ -341,18 +341,21 @@ The double loop visits each pixel. The same result comes from adding 9
 shifted copies of the image, one for each filter weight. Fill in the
 shifted copy:
 
-```{r shift-conv, exercise=TRUE, exercise.lines=13}
+```{r shift-conv, exercise=TRUE, exercise.lines=16}
 x <- (1 - imgs[1, , ] - mu) / sdv
 w <- after$params[["features.0.0.weight"]][1, 1, , ]
 b <- after$params[["features.0.0.bias"]][1]
 pad <- matrix(0, 66, 66)
 pad[2:65, 2:65] <- x
 conv <- matrix(b, 64, 64)
-for (a in 1:3) for (c in 1:3)
-  # TO DO: fill in pad[ , ] with 64 rows and 64 columns of pad.
-  # Which ones does weight w[a, c] multiply? For w[1, 1] it is
-  # pad[1:64, 1:64]; for w[2, 2], the centre, it is the image itself.
-  conv <- conv + w[a, c] * pad[ , ]
+for (a in 1:3) for (c in 1:3) {
+  # TO DO: assign rows and cols, 64 of each. Which part of pad does
+  # weight w[a, c] multiply? For w[1, 1] it is rows 1:64, cols 1:64;
+  # for w[2, 2], the centre, it is the image itself.
+  rows   # TO DO: assign a value here
+  cols   # TO DO: assign a value here
+  conv <- conv + w[a, c] * pad[rows, cols]
+}
 max(abs(conv - after$block1$conv[1, , ]))
 ```
 
@@ -363,8 +366,11 @@ b <- after$params[["features.0.0.bias"]][1]
 pad <- matrix(0, 66, 66)
 pad[2:65, 2:65] <- x
 conv <- matrix(b, 64, 64)
-for (a in 1:3) for (c in 1:3)
-  conv <- conv + w[a, c] * pad[a:(a + 63), c:(c + 63)]
+for (a in 1:3) for (c in 1:3) {
+  rows <- a:(a + 63)
+  cols <- c:(c + 63)
+  conv <- conv + w[a, c] * pad[rows, cols]
+}
 max(abs(conv - after$block1$conv[1, , ]))
 ```
 
@@ -429,11 +435,13 @@ libtorch: picks a kernel for the device and number type
 CPU: oneDNN      NVIDIA GPU: cuDNN, cuBLAS      Mac GPU: Metal (MPS)
 ```
 
-- **A matrix product.** The libraries turn convolution into a matrix
-  product, as above, or into something equivalent that never builds the
-  large `X`. Block 2 alone is about 19 million multiply-adds per image,
-  none depending on another, and a GPU runs thousands of them at once.
-  The backward pass is made of convolutions too, so it is just as fast.
+- **A matrix product.** In block 2, `X` is 1024 x 288 and `W` is
+  288 x 64, so one image takes 1024 x 288 x 64, about 19 million,
+  multiply-adds. Each of the 1024 x 64 output numbers is its own sum of 288
+  products and does not need any of the others, so a GPU computes thousands
+  of them at the same time. The libraries do not always build `X`, because
+  it repeats each pixel 9 times. They can instead fetch the 288 numbers for
+  a row from the maps just when they need them.
 - **The GPU works in the background.** Calling the network only queues work
   on the GPU and returns at once. R waits only when it needs a number back,
   for example from `as_array()` or `$item()`. Copies between the GPU and R
@@ -505,24 +513,44 @@ pool
 
 In block 1 each map is 64 x 64, so it has 32 x 32 squares and becomes
 32 x 32. The strongest response in each square survives, wherever in the
-square it was. Do the same for the real map:
+square it was. Do the same for channel 1 of 零. The code prints two
+differences from torch's own results, first for ReLU, then for max pool.
+Both should be 0, or about 1e-7; that means your version is the one torch
+computed. The pictures show the map before and after pooling: the same
+pattern, at half the resolution. The pale background is not 0 but about
+0.34: on blank paper the convolution gives a constant, and batch norm's
+shift lifts it above 0, so ReLU keeps it.
 
-```{r relu-pool, exercise=TRUE, exercise.lines=10}
+```{r relu-pool, exercise=TRUE, exercise.lines=16, fig.width=6, fig.height=3}
 relu <- pmax(after$block1$bn[1, , ], 0)
 max(abs(relu - after$block1$relu[1, , ]))
 pool <- matrix(0, 32, 32)
-for (i in 1:32) for (j in 1:32)
-  pool[i, j] <-
+for (i in 1:32) for (j in 1:32) {
+  # TO DO: assign the 2 rows and 2 columns of square (i, j),
+  # as in the 4 x 4 example above
+  rows   # TO DO: assign a value here
+  cols   # TO DO: assign a value here
+  pool[i, j] <- max(relu[rows, cols])
+}
 max(abs(pool - after$block1$pool[1, , ]))
+par(mfrow = c(1, 2), mar = c(0.5, 0.5, 2, 0.5))
+show_signed(relu, "after ReLU, 64 x 64")
+show_signed(pool, "after max pool, 32 x 32")
 ```
 
 ```{r relu-pool-solution}
 relu <- pmax(after$block1$bn[1, , ], 0)
 max(abs(relu - after$block1$relu[1, , ]))
 pool <- matrix(0, 32, 32)
-for (i in 1:32) for (j in 1:32)
-  pool[i, j] <- max(relu[2 * i - 1:0, 2 * j - 1:0])
+for (i in 1:32) for (j in 1:32) {
+  rows <- 2 * i - 1:0
+  cols <- 2 * j - 1:0
+  pool[i, j] <- max(relu[rows, cols])
+}
 max(abs(pool - after$block1$pool[1, , ]))
+par(mfrow = c(1, 2), mar = c(0.5, 0.5, 2, 0.5))
+show_signed(relu, "after ReLU, 64 x 64")
+show_signed(pool, "after max pool, 32 x 32")
 ```
 
 ### Training mode and evaluation mode
@@ -564,12 +592,12 @@ W <- after$params[["classifier.2.weight"]]     # 15 x 128
 b <- after$params[["classifier.2.bias"]]
 logits <- after$features %*% t(W) + matrix(b, 8, 15, byrow = TRUE)
 max(abs(logits - after$logits))
-# TO DO: complete the next two lines.
+# TO DO: assign the next two values.
 # p: 8 x 15, exp() of each logit divided by its row's total, so rows sum to 1.
 # loss: for each image take p at its right character (batch$code);
 # p[cbind(rows, cols)] picks one entry per row. Then -mean(log(...)).
-p <-
-loss <-
+p      # TO DO: assign a value here
+loss   # TO DO: assign a value here
 c(loss, after$loss)
 ```
 
@@ -603,11 +631,84 @@ question("Why is the loss before training close to log(15)?",
 )
 ```
 
+### Which regions voted for the answer?
+
+Average pooling and the output layer can be swapped. The logit for class
+`k` is
+
+`sum over channels c of W[k, c] * mean(map c) + b[k]`
+
+and a weighted sum of means is the mean of the weighted sum. So first add
+up the 128 maps of block 3, each weighted by `W[k, c]`. This gives one
+8 x 8 map, the **class activation map** (CAM). Its mean, plus the bias, is
+exactly the logit. Each cell is one 8 x 8 pixel region of the image: red
+cells pushed the score for class `k` up, blue cells pushed it down.
+
+```{r cam, exercise=TRUE, exercise.lines=16, fig.width=5, fig.height=2.6}
+i <- 1                  # the image, 1 to 8
+k <- batch$code[i]      # the class; its own by default, try others
+labs[k]
+W <- after$params[["classifier.2.weight"]]     # 15 x 128
+b <- after$params[["classifier.2.bias"]]
+maps <- after$blocks[[3]][i, , , ]              # 128 x 8 x 8
+cam <- matrix(0, 8, 8)
+for (c in 1:128) cam <- cam + W[k, c] * maps[c, , ]
+c(mean(cam) + b[k], after$logits[i, k])
+par(mfrow = c(1, 2), mar = c(0.5, 0.5, 2, 0.5))
+show_img(imgs[i, , ], batch$value[i])
+show_signed(cam, paste("CAM for class", k))
+```
+
+For 零 the red sits on the strokes. Now set `i <- 2`, for 一.
+
+```{r q-cam}
+question("For 一, the stroke itself is blue and the blank space above and below it is red. What does that suggest?",
+  answer("The network recognises 一 mostly by the absence of other strokes, which is what tells it apart from 二 and 三",
+         correct = TRUE),
+  answer("The network has not learned 一 and predicts it by chance",
+         message = "It predicts 一 correctly and confidently. Look at where the evidence comes from."),
+  answer("Blue means the pixels are blank",
+         message = "Blue means that region lowered the score for the class. Here that region contains the stroke."),
+  allow_retry = TRUE
+)
+```
+
+Try a wrong class too. For 零, the runner-up is 百, `k <- 12`: which part
+of 零 looks like 百?
+
 ## Gradients
 
-`loss$backward()` computes, for every weight, how fast the loss changes when
-that weight changes: the **gradient**. Torch stores it in `$grad`, the same
-shape as the weight.
+### Where does ink matter?
+
+Which pixels did the network use to recognise each character? One way to
+ask: if we added a little ink at one pixel, how much would the loss change?
+That rate of change is a **gradient**, and torch computes it for every
+pixel at once.
+
+Torch gives the gradient with respect to the network's input,
+`x = (1 - ink - mu) / sdv`. Adding ink lowers `x`, by `1 / sdv` per unit of
+ink, so by the chain rule
+
+`d loss / d ink = (d loss / d x) * (d x / d ink) = grad_input * (-1 / sdv)`
+
+```{r saliency, exercise=TRUE, fig.width=8, fig.height=2.2}
+par(mfrow = c(2, 8), mar = c(0.3, 0.3, 1.5, 0.3))
+for (k in 1:8) show_img(imgs[k, , ], batch$value[k])
+for (k in 1:8) show_signed(-after$grad_input[k, , ] / sdv)
+```
+
+Red marks pixels where more ink would raise the loss, making the right
+answer less likely; blue marks where it would lower the loss. The colour
+sits on and around the strokes: blank margins far from the character hardly
+matter. The fine grid pattern comes from max pool. Of each 2 x 2 square
+only the largest value is passed on, so only that pixel gets a gradient.
+
+### Gradients of the weights
+
+Training needs the same thing for the weights instead of the pixels.
+`loss$backward()` computes, for every weight, how fast the loss changes
+when that weight changes. Torch stores it in `$grad`, the same shape as the
+weight. Everything below checks pieces of this computation by hand.
 
 ```{r grad-shapes, exercise=TRUE}
 dim(after$params[["features.0.0.weight"]])
@@ -659,12 +760,12 @@ matrix product that gives a 15 x 128 result, and the gradient of `b`:
 ```{r grad-w, exercise=TRUE, exercise.lines=13}
 g <- after$grad_logits                     # 8 x 15
 f <- after$features                        # 8 x 128
-# TO DO: complete the next two lines.
+# TO DO: assign the next two values.
 # gW must be 15 x 128: which product of g and f, using t() where
 # needed, has that shape?
 # gb: b is added to the logits of all 8 images, so add up g over images.
-gW <-
-gb <-
+gW   # TO DO: assign a value here
+gb   # TO DO: assign a value here
 max(abs(gW - after$grads[["classifier.2.weight"]]))
 max(abs(gb - after$grads[["classifier.2.bias"]]))
 ```
@@ -693,16 +794,6 @@ after$bias_grad_twice / after$grads[["classifier.2.bias"]]
 Without `opt$zero_grad()`, each step would use the sum of all earlier
 gradients.
 
-### Gradients of the input
-
-The gradient can also be taken with respect to the input pixels. It shows
-where a small change of ink would change the loss most.
-
-```{r saliency, exercise=TRUE, fig.width=8, fig.height=2.2}
-par(mfrow = c(2, 8), mar = c(0.3, 0.3, 1.5, 0.3))
-for (k in 1:8) show_img(imgs[k, , ], batch$value[k])
-for (k in 1:8) show_signed(after$grad_input[k, , ])
-```
 
 ## Adam
 
@@ -759,11 +850,11 @@ a1 <- tr$adam$step1[["features.0.0.weight"]]
 a2 <- tr$adam$step2[["features.0.0.weight"]]
 m1 <- 0.1 * a1$grad
 v1 <- 0.001 * a1$grad^2
-# TO DO: complete the next two lines with the update rules for m and v
+# TO DO: assign the next two values with the update rules for m and v
 # shown above. m1 and v1 are those rules applied once, starting from 0;
 # now apply them again with the step-2 gradient, a2$grad.
-m2 <-
-v2 <-
+m2   # TO DO: assign a value here
+v2   # TO DO: assign a value here
 w2 <- a2$weight_before - lr * (m2 / (1 - 0.9^2)) / (sqrt(v2 / (1 - 0.999^2)) + 1e-8)
 max(abs(w2 - a2$weight_after))
 max(abs(m2 - a2$exp_avg))
