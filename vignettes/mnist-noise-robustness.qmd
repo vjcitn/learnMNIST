@@ -1,0 +1,243 @@
+---
+title: "Robustness of MNIST Classification under Image Noise"
+author: "Zun Cao"
+format: html
+---
+
+## Introduction
+
+In the original MNIST example, we used PCA and logistic regression to identify handwritten digits. I wanted to explore what would happen if the test images were not as clean as the training images.
+
+I was particularly interested in whether a model could still have high accuracy even when it struggles to recognize digit 4.
+
+To explore this question, I kept the original five-PC logistic regression approach and added different levels of Gaussian noise to the test images. I then compared accuracy, sensitivity, specificity, precision, F1 score, and AUC.
+
+## Data Preparation
+
+We use the original MNIST training and test sets. Digit 4 is treated as the positive class, and all other digits are treated as the negative class.
+
+```{r}
+#| message: false
+
+library(dslabs)
+library(irlba)
+library(ggplot2)
+library(pROC)
+
+set.seed(260)
+
+mnist <- read_mnist()
+
+x_train <- mnist$train$images
+x_test <- mnist$test$images
+
+y_train <- as.integer(mnist$train$labels == 4)
+y_test <- as.integer(mnist$test$labels == 4)
+```
+
+## Principal Component Analysis
+
+Following the original analysis, we retain five principal components. PCA is fitted only on the training data to avoid data leakage.
+
+```{r}
+pca <- prcomp_irlba(x_train * 1.0, n = 5)
+
+train_pc <- as.data.frame(pca$x)
+
+dim(train_pc)
+```
+
+## Logistic Regression
+
+We train a logistic regression model on the five principal components to estimate the probability that an image represents digit 4.
+
+```{r}
+train_data <- data.frame(y = y_train, train_pc)
+
+model <- glm(y ~ ., data = train_data, family = "binomial")
+
+summary(model)
+```
+
+## Adding Gaussian Noise
+
+To simulate image degradation, we add Gaussian noise with mean zero and different standard deviations to the test images. Pixel values are clipped to the valid range of 0 to 255.
+
+```{r}
+add_noise <- function(images, sigma) {
+  noise <- matrix(
+    rnorm(length(images), mean = 0, sd = sigma),
+    nrow = nrow(images),
+    ncol = ncol(images)
+  )
+
+  noisy_images <- images + noise
+  
+  # Keep pixel values within the original MNIST range.
+  pmin(pmax(noisy_images, 0), 255)
+}
+
+# Start with clean images, then gradually increase the noise.
+noise_levels <- c(0, 25, 50, 75, 100)
+```
+
+The following visualization shows how the same handwritten digit changes as the noise level increases.
+
+```{r}
+#| fig-width: 10
+#| fig-height: 2.5
+
+digit_index <- which(mnist$test$labels == 4)[1]
+
+original <- x_test[digit_index, , drop = FALSE]
+
+set.seed(260)
+
+old_par <- par(mfrow = c(1, 5), mar = c(1, 1, 3, 1))
+
+for (sigma in noise_levels) {
+  noisy <- add_noise(original, sigma)
+
+  image(
+    matrix(noisy, 28)[, 28:1],
+    col = gray.colors(256),
+    zlim = c(0, 255),
+    axes = FALSE,
+    asp = 1,
+    main = paste("SD =", sigma)
+  )
+}
+
+par(old_par)
+```
+From the images above, I can still recognize the digit 4 even when the noise standard deviation reaches 100. This raises an interesting question: can the model still recognize it as well?
+
+## Model Evaluation
+
+We evaluate the same trained model on the test set at each noise level. The PCA transformation and logistic regression coefficients remain fixed. A classification threshold of 0.5 is used throughout the experiment.
+
+```{r}
+evaluate_model <- function(sigma) {
+  noisy_test <- add_noise(x_test, sigma)
+  
+  # Use the original PCA instead of fitting PCA again.
+  test_pc <- as.data.frame(
+    predict(pca, newdata = noisy_test)
+  )
+
+  names(test_pc) <- names(train_pc)
+
+  prob <- predict(model, newdata = test_pc, type = "response")
+  pred <- as.integer(prob >= 0.5)
+
+  tp <- sum(pred == 1 & y_test == 1)
+  tn <- sum(pred == 0 & y_test == 0)
+  fp <- sum(pred == 1 & y_test == 0)
+  fn <- sum(pred == 0 & y_test == 1)
+
+  accuracy <- mean(pred == y_test)
+  sensitivity <- tp / (tp + fn)
+  specificity <- tn / (tn + fp)
+  precision <- if (tp + fp > 0) tp / (tp + fp) else NA_real_
+  f1 <- 2 * tp / (2 * tp + fp + fn)
+
+  auc_value <- as.numeric(
+    auc(roc(y_test, prob, levels = c(0, 1),
+            direction = "<", quiet = TRUE))
+  )
+
+  data.frame(
+  Noise_SD = sigma,
+  Accuracy = accuracy,
+  Sensitivity = sensitivity,
+  Specificity = specificity,
+  Precision = precision,
+  F1 = f1,
+  AUC = auc_value,
+  Predicted_Positive = tp + fp
+)
+}
+
+set.seed(260)
+
+results <- do.call(rbind, lapply(noise_levels, evaluate_model))
+
+knitr::kable(results, digits = 3)
+```
+
+## Performance Visualization
+
+The following figure compares classification performance across different noise levels.
+
+```{r}
+#| fig-width: 9
+#| fig-height: 5
+
+metrics <- c("Accuracy", "Sensitivity", "Specificity",
+             "Precision", "F1", "AUC")
+
+plot_data <- data.frame(
+  Noise_SD = rep(results$Noise_SD, times = length(metrics)),
+  Metric = rep(metrics, each = nrow(results)),
+  Score = unlist(results[metrics], use.names = FALSE)
+)
+
+ggplot(plot_data, aes(x = Noise_SD, y = Score, color = Metric)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_x_continuous(breaks = noise_levels) +
+  scale_y_continuous(
+    breaks = seq(0, 1, 0.1),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Classification Performance under Gaussian Noise",
+    subtitle = "PCA-based logistic regression: digit 4 vs. other digits",
+    x = "Noise Standard Deviation",
+    y = "Performance Score",
+    color = "Metric"
+  ) +
+  theme_minimal()
+```
+## A Simple Baseline
+
+I noticed that accuracy stayed around 90% even when sensitivity was almost zero. To better understand this result, I compared the model with a naive classifier that always predicts a digit other than 4.
+
+```{r}
+baseline_accuracy <- mean(y_test == 0)
+
+data.frame(
+  Model = c("Always predict non-4", "No noise", "Highest noise"),
+  Accuracy = c(
+    baseline_accuracy,
+    results$Accuracy[1],
+    tail(results$Accuracy, 1)
+  )
+)
+```
+
+At the highest noise level, the model correctly classifies only one more image than the naive classifier. This helps explain why accuracy can be misleading in this example.
+
+## Discussion
+
+The most interesting result to me was that accuracy barely changed as the noise increased. However, sensitivity dropped from 0.308 to almost zero.
+
+At a noise standard deviation of 100, the model predicted only one image as digit 4, even though there were actually 982 images of digit 4 in the test set.
+
+Another interesting result was that AUC remained above 0.9. The model still had a relatively good ability to rank the images, but the threshold of 0.5 was no longer effective at identifying digit 4.
+
+This reminded me of the example we discussed in class, where overall accuracy was high even though sensitivity was low. I found it interesting to see the same problem in a different dataset.
+
+## Limitations
+
+I only used five principal components to stay consistent with the original example. It would be interesting to see whether using more principal components makes the model more or less sensitive to noise.
+
+I also used a fixed threshold and only one random simulation at each noise level.
+
+## Conclusion
+
+This experiment helped me better understand why we should look at multiple metrics when evaluating a classification model. In this example, accuracy alone would have given a very misleading impression of the model's performance.
+
+## AI Assistance
+
+ChatGPT (GPT-6.2) assisted with interpretation of the results. I ran the analysis locally in RStudio and reviewed the outputs.
