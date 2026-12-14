@@ -759,6 +759,134 @@ question("For 一, the stroke itself is blue and the blank space above and below
 Try a wrong class too. For 零, the runner-up is 百, `k <- 12`: which part
 of 零 looks like 百?
 
+## The embedding
+
+The 128 numbers after the average pool are the network's description of an
+image, its **embedding**. Everything before them turns 4,096 pixels into
+these 128 numbers. Everything after is the output layer: multinomial
+logistic regression with the 128 numbers as covariates.
+
+So far we have followed only 8 images. The trace also holds the embedding
+of every validation image: 2,250 drawings by writers 71 to 85, whom the
+network never trained on. It has them twice, with the starting weights
+(`init`) and with the trained weights (`final`), both in evaluation mode.
+
+The output layer applied to these rows gives the network's validation
+accuracy. Check it against the accuracy recorded during training:
+
+```{r embed-look, exercise=TRUE, exercise.lines=12}
+e <- tr$embed
+names(e)
+dim(e$final)            # 2250 images x 128 features
+table(e$code)           # 150 of each character
+W <- after$params[["classifier.2.weight"]]     # 15 x 128
+b <- after$params[["classifier.2.bias"]]
+logits <- e$final %*% t(W) + matrix(b, nrow(e$final), 15, byrow = TRUE)
+mean(max.col(logits) == e$code)
+tr$epochs$valid[tr$settings$best_epoch, ]
+```
+
+### A picture of 128 dimensions
+
+We cannot draw 128 dimensions, but principal components give the two
+directions along which the images differ most. Each point is one image,
+coloured by its character. The labels sit at the centre of each character's
+points, and show its value, 0 to 10, 100, 1000, 10000 and 1e8.
+
+```{r embed-pca, exercise=TRUE, exercise.lines=12, fig.width=8, fig.height=4.2}
+e <- tr$embed
+vals <- c(0:10, 100, 1000, 10000, "1e8")   # in the order of code
+cols <- hcl.colors(15, "Dark 3")
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 0.5))
+for (s in c("init", "final")) {
+  pc <- prcomp(e[[s]])
+  plot(pc$x[, 1:2], col = cols[e$code], pch = 20, cex = 0.4,
+       main = paste(s, "weights"))
+  cent <- rowsum(pc$x[, 1:2], e$code) / as.vector(table(e$code))
+  text(cent, vals, font = 2)
+}
+```
+
+With the starting weights most characters overlap. Only 1, 2 and 3 stand
+apart, in that order along the first component. With the trained weights
+each character has its own region, though some still overlap in this
+picture: it shows 2 of the 128 dimensions.
+
+How much of the variation do the first components hold? The third row of
+`summary(pc)$importance` is the cumulative proportion of variance:
+
+```{r embed-var, exercise=TRUE}
+e <- tr$embed
+summary(prcomp(e$init))$importance[3, 1:10]
+summary(prcomp(e$final))$importance[3, 1:10]
+```
+
+Before training, one component holds 92% of the variation: the 128 random
+features mostly measure one thing. It is the amount of ink (correlation
+−0.95 with the sum of the pixels). Training spreads the information out:
+it takes about 10 components to reach 97%. That is about what 15 groups
+need, since 15 centres can differ in up to 14 directions.
+
+That also explains the left picture: 一, 二 and 三 have the least ink, so
+the untrained network already sets them apart, ordered by the number of
+strokes.
+
+### A simpler classifier on the same embedding
+
+If characters really have their own regions, we should not need the output
+layer at all. A **nearest-centre** rule: take the mean embedding of each
+character over some writers, and give each new image the character whose
+centre is closest. Use writers 71 to 78 for the centres and classify the
+drawings of writers 79 to 85.
+
+```{r centroid, exercise=TRUE, exercise.lines=18}
+e <- tr$embed
+m <- e$final            # then try e$init
+a <- e$writer <= 78     # writers 71 to 78 give the centres
+# TO DO: assign cent, a 15 x 128 matrix: row k is the mean embedding of
+# character k over writers 71 to 78. rowsum(m[a, ], e$code[a]) adds up the
+# rows of each character; divide by how many each has, table(e$code[a]).
+cent   # TO DO: assign a value here
+dim(cent)
+# distance from each image of writers 79 to 85 to each centre
+new <- m[!a, ]
+d <- matrix(0, nrow(new), 15)
+for (k in 1:15) d[, k] <- sqrt(colSums((t(new) - cent[k, ])^2))
+pred <- max.col(-d)     # the closest centre
+mean(pred == e$code[!a])
+```
+
+```{r centroid-solution}
+e <- tr$embed
+m <- e$final            # then try e$init
+a <- e$writer <= 78     # writers 71 to 78 give the centres
+cent <- rowsum(m[a, ], e$code[a]) / as.vector(table(e$code[a]))
+dim(cent)
+# distance from each image of writers 79 to 85 to each centre
+new <- m[!a, ]
+d <- matrix(0, nrow(new), 15)
+for (k in 1:15) d[, k] <- sqrt(colSums((t(new) - cent[k, ])^2))
+pred <- max.col(-d)     # the closest centre
+mean(pred == e$code[!a])
+```
+
+On the trained embedding the nearest centre is right 96.1% of the time.
+The network itself gets 96.2% on the same writers. With the starting
+weights the same rule gets 31%. The hard work is making the embedding; once
+it is made, almost any sensible classifier does well on it.
+
+```{r q-embed}
+question("In the trained picture, 1, 2 and 3 (一, 二, 三) sit together at one end of the first component. Why?",
+  answer("They look alike: one to three horizontal strokes and little else",
+         correct = TRUE),
+  answer("They are small numbers",
+         message = "The network never sees the values, only the labels 1 to 15 and the images. 4 is a small number too, and sits elsewhere."),
+  answer("They are the easiest characters",
+         message = "Being easy would put each in a tight group, not put them next to each other."),
+  allow_retry = TRUE
+)
+```
+
 ## Gradients
 
 ### Where does ink matter?
