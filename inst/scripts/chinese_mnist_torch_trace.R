@@ -12,6 +12,8 @@
 #            batch norm's running statistics, after each epoch
 #   occlusion  logits of the trained network, in evaluation mode, for the
 #            fixed batch with each 8 x 8 patch in turn erased
+#   embed    the 128 features after the average pool for every validation
+#            image, before training and after, in evaluation mode
 # The list is saved with saveRDS() to out_file, which the torch-steps
 # tutorial reads; see the end of this file.
 #
@@ -231,8 +233,27 @@ occlusion_scan <- function(net, images, mu, sdv, size = 8, stride = 4) {
        logits_full = logits_full)
 }
 
+# ---- embedding -------------------------------------------------------------------
+# The 128 features after the average pool, the network's description of each
+# image, for all images of one split. Evaluation mode, so each image is
+# described on its own. Rounded to 4 decimals to keep the file small.
+embed_split <- function(net, s = "valid", chunk = 250) {
+  cp <- Net()
+  cp$load_state_dict(lapply(net$state_dict(), function(p) p$cpu()))
+  cp$eval()
+  idx <- which(split == s)
+  feat <- matrix(0, length(idx), 128)
+  for (st in seq(1, length(idx), by = chunk)) {
+    rows <- st:min(st + chunk - 1, length(idx))
+    xb <- x[idx[rows], .., drop = FALSE]
+    feat[rows, ] <- with_no_grad(as_r(cp$classifier[[1]](cp$features(xb))))
+  }
+  round(feat, 4)
+}
+
 snap_images <- aperm(array(pix[, snap_idx], c(64, 64, length(snap_idx))), c(3, 1, 2))
 snap <- list(init = snapshot(net))
+emb_init <- embed_split(net)
 
 # ---- training loop with traces -------------------------------------------------
 n_steps <- epochs * length(train_dl)
@@ -322,6 +343,9 @@ best <- which.min(valid$loss)
 cat(sprintf("Using weights from epoch %d\n", best))
 snap$final <- snapshot(net)
 occ <- occlusion_scan(net, snap_images, mu, sdv)
+valid_idx <- which(split == "valid")
+embed <- list(writer = meta$suite_id[valid_idx], code = meta$code[valid_idx],
+              init = emb_init, final = embed_split(net))
 
 # ---- layer table ----------------------------------------------------------------
 # output shape of each layer for one image, and the number of parameters
@@ -351,7 +375,8 @@ trace <- list(
   adam = adam,
   steps = steps,
   epochs = list(valid = valid, filters = filters, bn1_running = running),
-  occlusion = occ
+  occlusion = occ,
+  embed = embed
 )
 saveRDS(trace, out_file)
 cat("Saved", out_file, "\n")
