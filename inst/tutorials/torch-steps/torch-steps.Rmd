@@ -1245,3 +1245,159 @@ question_text(
   rows = 4, allow_retry = TRUE
 )
 ```
+
+## Using the trained network
+
+Given a new drawing, how do we get the network's answer? Everything below
+uses torch and is shown, not run, except the exercises.
+
+### The recipe
+
+1. **Make the image look like the training images.** 64 x 64 grey levels
+   from 0 to 1, white ink on black as in the dataset's files. A scan of
+   dark ink on light paper must be flipped first, `img <- 1 - img`. The
+   character should be about as large as in training, about 18 x 21
+   pixels, with wide blank margins: the network has never seen a character
+   that fills the frame.
+2. **Apply the training transform, with the training constants:**
+   `(1 - img - mu) / sdv`. Never recompute `mu` and `sdv` from new images.
+3. **Shape it as a batch of one:** 1 image x 1 channel x 64 x 64.
+4. **Evaluation mode, `net$eval()`.** Batch norm then uses its running
+   averages from training instead of the batch's own mean and variance,
+   which mean nothing for a batch of one image. Dropout is turned off.
+5. **Forward pass:** blocks, average pool to the 128-number embedding,
+   output layer to 15 logits, softmax to 15 probabilities.
+6. **The answer** is the class `k` with the largest probability,
+   `labs[k]`, and `p[k]` is the network's confidence.
+
+```{r predict-code, echo=TRUE, eval=FALSE}
+library(torch); library(jpeg)
+img <- readJPEG("new.jpg")              # 64 x 64; average the channels if RGB
+x <- (1 - img - mu) / sdv               # the training constants
+x <- torch_tensor(x, dtype = torch_float())$view(c(1, 1, 64, 64))
+net$eval()
+logits <- with_no_grad(net(x))
+p <- as.numeric(nnf_softmax(logits, dim = 2))
+k <- which.max(p)
+labs[k]; p[k]
+```
+
+The confidence is not a guarantee. Softmax always shares the probability
+among the 15 characters, so a scribble, or a character that is not one of
+the 15, still gets an answer, often a confident one.
+
+### Step 2 matters
+
+What if we standardise a new image with its own mean and standard
+deviation instead? Compare the two for one of our images. The largest value
+is the blank background and the smallest the darkest stroke.
+
+```{r prep, exercise=TRUE}
+i <- 1
+img <- imgs[i, , ]
+x_train <- (1 - img - mu) / sdv                         # training constants
+x_own   <- (1 - img - mean(1 - img)) / sd(1 - img)      # this image's own
+round(c(background = max(x_train), stroke = min(x_train)), 2)
+round(c(background = max(x_own),   stroke = min(x_own)), 2)
+```
+
+With its own constants the image arrives with strokes at about −10 instead
+of −18: fainter than anything the network was trained on. Worse, each image
+would be scaled differently, by how much ink it has.
+
+### "Rehydrating" a saved network
+
+A torch network lives in memory and does not survive `saveRDS()` or
+`save()`: the R object only points at memory that is gone in the next
+session. torch has its own file format, `.pt`, and two ways to use it.
+
+**Save the whole module.** This is how `best_cnn.pt` was made.
+
+```{r save-module, echo=TRUE, eval=FALSE}
+net$to(device = "cpu")            # so it loads on machines without a GPU
+torch_save(net, "my_cnn.pt")
+# in a new session
+net <- torch_load("my_cnn.pt")
+net$eval()
+```
+
+**Save only the state dict**, a named list of tensors, and rebuild the
+network from its code. The file holds numbers only, so it is the safer
+choice across versions of torch, but you need the code that defined `Net`.
+
+```{r save-state, echo=TRUE, eval=FALSE}
+torch_save(net$state_dict(), "my_cnn_state.pt")
+# in a new session, after running the code that defines Net()
+net <- Net()
+net$load_state_dict(torch_load("my_cnn_state.pt"))
+net$eval()
+```
+
+The state dict holds more than the learned weights: batch norm's running
+averages are in it too, and evaluation mode needs them. `after` holds
+exactly this, as plain R arrays, in two parts:
+
+```{r state-dict, exercise=TRUE}
+names(after$buffers)                               # not learned, but needed
+sum(sapply(after$params, length))                  # the learned weights
+after$buffers[["features.0.1.running_mean"]]       # block 1, 32 channels
+```
+
+So the trace can rehydrate the network too. This is how the embedding of
+the validation images was computed without training again:
+
+```{r rehydrate-code, echo=TRUE, eval=FALSE}
+net <- Net()
+state <- net$state_dict()
+saved <- c(after$params, after$buffers)
+for (n in names(state))
+  state[[n]] <- torch_tensor(saved[[n]], dtype = state[[n]]$dtype)
+net$load_state_dict(state)
+net$eval()
+```
+
+```{r q-ship}
+question("You send my_cnn.pt to a colleague so that they can classify their own drawings. What else must you send?",
+  answer("mu and sdv, the constants used to standardise the training images", correct = TRUE),
+  answer("labs, the order of the 15 characters, so that class k can be named", correct = TRUE),
+  answer("The training images",
+         message = "Not to make predictions. The weights already hold what was learned from them."),
+  answer("Adam's state",
+         message = "Only to continue training. Predictions need the weights and buffers alone."),
+  allow_retry = TRUE
+)
+```
+
+### Practice rules
+
+A trained model is more than its weights. It is the code that defines the
+network, the weights, batch norm's running averages, the preprocessing with
+its constants, and the order of the labels. Lose any one and the
+predictions are wrong, often without an error message.
+
+- **Compute the constants on the training writers only.** Validation and
+  test images are new data, and new data must not shape the model, even
+  through one mean and one standard deviation.
+- **Save the constants next to the weights.** One small file per model:
+  `my_cnn.pt` and `my_cnn_prep.rds` with `mu`, `sdv`, `labs`, the input
+  size and ink convention, the writers it was trained on, and the torch
+  version.
+- **Save on the CPU,** so the file loads anywhere.
+- **Call `net$eval()` before predicting.** Nothing warns you if you forget.
+- **Check after loading.** Save the logits of a few images with the model,
+  and compare after loading. If they differ, something was lost.
+- **Record the split.** A model trained on writers 1 to 85 has seen our
+  validation writers, and cannot be evaluated on them.
+
+How do the networks in this package measure up?
+
+| Network | Weights saved | `mu`, `sdv` saved | Constants computed on |
+|---|---|---|---|
+| `run_chm()` | no, the network lives only in the session | no | all 100 writers |
+| `best_cnn.pt` | yes, whole module | no | all 100 writers |
+| pair networks | yes, whole module | yes, in `_prep.rds` | 1,000 training pairs |
+| this module's trace | yes, state dict as R arrays in `tr` | yes, in `tr$settings` | all 100 writers |
+
+Computing the constants on all writers lets the test writers in, slightly.
+For this trace, `sdv` from all writers is 0.0545; from the training writers
+alone it would be 0.0568, about 4% larger.
